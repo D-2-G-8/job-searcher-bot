@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import type { Job } from "../pipeline/types.ts";
 
 export interface SeenStore {
@@ -9,7 +10,6 @@ export interface SeenStore {
 }
 
 export function openSeenStore(path: string): SeenStore {
-  const { DatabaseSync } = require("node:sqlite");
   const db = new DatabaseSync(path);
   db.exec(`
     CREATE TABLE IF NOT EXISTS seen (
