@@ -86,7 +86,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.70.0",
+    "@anthropic-ai/sdk": "^0.117.1",
     "grammy": "^1.30.0",
     "yaml": "^2.5.0",
     "zod": "^3.23.0"
