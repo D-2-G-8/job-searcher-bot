@@ -1,0 +1,5 @@
+sources:
+  - id: anthropic
+    company: Anthropic
+    type: greenhouse
+    board: anthropic
