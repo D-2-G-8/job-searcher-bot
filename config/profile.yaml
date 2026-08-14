@@ -1,0 +1,41 @@
+# What the owner is looking for. Free text — it reaches the judge prompt verbatim.
+target: >-
+  Senior or Staff individual-contributor full-stack engineering with an AI
+  component: LLM-powered tooling, agents, evals, RAG, or developer platforms.
+
+# Kinds of work to skip entirely. Starts empty on purpose (spec D-8):
+# fill it from what the bot actually sends. Never put a language or tool here (D-7).
+stopWords: []
+
+# Departments that are never engineering at any source.
+excludedDepartments:
+  - Finance
+  - Legal
+  - Recruiting
+
+# Drives the stack score (spec D-7). expert > strong > working > basic > none.
+proficiency:
+  typescript: expert
+  javascript: expert
+  nodejs: expert
+  react: strong
+  postgresql: strong
+  sql: strong
+  kafka: strong
+  llm: strong
+  evals: strong
+  data-pipelines: strong
+  rag: working
+  vector-databases: working
+  aws: working
+  python: basic
+  kubernetes: basic
+  rust: none
+  go: none
+
+thresholds:
+  strong: 75
+  watch: 65
+
+topN: 10
+maxJudge: 30
