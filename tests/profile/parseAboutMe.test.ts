@@ -35,4 +35,12 @@ describe("parseAboutMe", () => {
   it("throws when there is no table at all", () => {
     expect(() => parseAboutMe("just prose, no pipes")).toThrow(/no table/i);
   });
+
+  it("throws when a data row has fewer columns than the header", () => {
+    const shortRow =
+      "| Company | A | B | C | RU | EN |\n" +
+      "| --- | --- | --- | --- | --- | --- |\n" +
+      "| OnlyCompany | OnlyOneCell |\n";
+    expect(() => parseAboutMe(shortRow)).toThrow(/fewer columns|first cell/i);
+  });
 });

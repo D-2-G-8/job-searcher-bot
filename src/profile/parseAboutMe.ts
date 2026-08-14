@@ -30,9 +30,17 @@ export function parseAboutMe(markdown: string): ExperienceBullet[] {
     );
   }
 
-  return rows.slice(1).map((cells) => ({
-    company: cells[0] ?? "",
-    ru: cells[cells.length - 2] ?? "",
-    en: cells[cells.length - 1] ?? "",
-  }));
+  return rows.slice(1).map((cells, index) => {
+    if (cells.length < header.length) {
+      throw new Error(
+        `Row ${index + 2} has ${cells.length} columns but header has ${header.length}. ` +
+          `First cell: "${cells[0] ?? ""}"`,
+      );
+    }
+    return {
+      company: cells[0] ?? "",
+      ru: cells[cells.length - 2] ?? "",
+      en: cells[cells.length - 1] ?? "",
+    };
+  });
 }
