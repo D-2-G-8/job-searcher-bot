@@ -15,6 +15,8 @@ describe("classifyLocation", () => {
     ["Lisbon, Portugal", ["portugal"]],
     ["Tokyo, Japan", ["other"]],
     ["Sydney, Australia", ["other"]],
+    ["Wilmington, DE", ["usa"]],
+    ["Munich, Germany", ["europe-onsite"]],
   ])("classifies %s", (input, expected) => {
     expect(classifyLocation(input).sort()).toEqual([...expected].sort());
   });
