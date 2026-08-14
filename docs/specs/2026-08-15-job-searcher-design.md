@@ -1,0 +1,283 @@
+# Job Searcher Bot — Design
+
+Date: 2026-08-15
+Status: approved for MVP implementation
+
+## Problem
+
+Manually checking company career pages for roles that fit a specific resume is
+slow and easy to abandon. The bot pulls open positions from a configured list of
+career sites, scores each one against the owner's actual experience, and pushes
+the strongest matches to Telegram on demand.
+
+Trigger: the `/search` command in a Telegram bot.
+
+## Scope
+
+**MVP (this document).**
+
+- One source: Anthropic's job board.
+- Resume read from `about-me.md` in the repository.
+- Target roles, stop-words, locations and thresholds configured in
+  `config/profile.yaml`, edited by hand.
+- Runs as a single local Node process. Secrets in `.env`.
+
+**v1 (explicitly out of scope here).**
+
+- Web UI where a user enters their own Telegram bot token and Anthropic API key,
+  so the deployment can be shared without exposing the owner's credentials.
+- Deployment to Vercel. This forces webhooks instead of long polling, because
+  serverless has no long-running process.
+- Customisation of source links, locations and resume through that UI.
+
+The v1 constraints are recorded in "Deferred to v1" below, because they change
+the architecture rather than extend it.
+
+## Calibration findings
+
+These numbers come from a throwaway probe against the live board on 2026-08-15
+and are the reason several decisions below look the way they do. They are a
+snapshot; re-run the probe before treating them as current.
+
+- The board returns 427 jobs in a single request, with full description text.
+- The highest score any Anthropic role reached against this resume was **82**.
+  A 95% threshold — the original requirement — returns nothing, on every run.
+- Location breakdown: 309 USA onsite, 45 remote (US-anchored), 41 Europe onsite,
+  32 APAC/Canada, **0 Portugal**.
+- Every posting is in English, so the Russian resume column is unused today. The
+  language rule is still built, because it is why the resume has two columns and
+  because the next source may be Russian-language.
+
+## Decisions
+
+**D-1. Score is a rubric total, not a similarity number.**
+A judge model returns a 0-100 score broken down across five weighted criteria,
+with quotes. A cosine similarity would be cheaper but could not explain itself,
+and an unexplained number is not actionable when deciding whether to apply.
+
+**D-2. Tiers and a top-N, not a single hard threshold.**
+`>=75` is "strong", `65-74` is "worth a look", below that is counted but not
+sent. The bot always reports what it saw, so silence is never ambiguous.
+Thresholds and N live in `config/profile.yaml`. Rationale: see calibration —
+a fixed high threshold produces an empty result set indefinitely.
+
+**D-3. Location is a tag and a score component, not a hard filter.**
+At Anthropic a `remote / usa / portugal / remote europe` filter drops only 73 of
+427 postings, because "usa" admits 72% of the board. Hard-filtering on it would
+imply precision it does not have. Remote postings get a scoring bonus; onsite
+postings are labelled (`remote`, `US relocation`, `Europe onsite`) and kept.
+
+**D-4. The judge must cite, or its answer is rejected.**
+Every verdict carries 2-3 quotes from the posting and 2-3 matched experience
+bullets. A response without them is re-requested, then dropped. Without this the
+score is a number the model invented and nothing detects that.
+
+**D-5. Resume column is selected by the posting's language.**
+A Russian-language posting is judged against the Russian experience column, an
+English one against the English column. The columns are deliberate rewrites of
+the same facts, not translations, so mixing them degrades the match.
+
+**D-6. Deduplication keyed on job id plus `updatedAt`.**
+`/search` sends only what has not been sent before; a re-posted or edited role
+returns. `/search all` ignores history and returns the full current top-N.
+
+**D-7. A missing skill lowers the score; it does not exclude the posting.**
+A language or tool the owner knows less well is a gap in degree, and the rubric
+already measures degree. Concretely: a posting demanding strong Python is not
+filtered out — it loses stack points proportional to the distance between what it
+asks and the proficiency declared in `config/profile.yaml`. Filtering on it would
+hide roles that are a strong domain match with one soft requirement, which is
+exactly the set worth seeing. The same reasoning as D-3.
+
+**D-8. Unwanted kinds of work are penalised by the rubric, not stop-worded.**
+People management, SRE and travel-heavy customer-facing roles are scored down by
+the "Role type" criterion rather than excluded by `hardFilter`. Recording them in
+both places, as an earlier draft of this document did, is two mechanisms for one
+rule that will disagree the first time either is edited. The rubric is the one
+that survives, because a penalised posting stays visible with its reason attached
+and shows up in `/status` counts, whereas a filtered one disappears silently.
+Measured effect: the penalty alone already keeps them out of both tiers —
+Tech Lead Manager scored 60 and engineering-manager roles landed nearby, against
+a 65 floor for the yellow tier.
+
+Consequence: `config/profile.yaml` ships with an **empty** stop-word list. Its
+purpose is to record what the owner has seen and does not want again. Seeding it
+with guesses would hide postings on grounds nobody chose, which is the failure
+D-3 and D-7 both exist to prevent. `hardFilter` remains in the pipeline because
+the list is expected to grow.
+
+## Architecture
+
+```
+src/
+  index.ts                  entry point, starts the bot
+  profile/
+    parseAboutMe.ts         markdown table -> ExperienceBullet[] {company, ru, en}
+    loadProfile.ts          about-me.md + profile.yaml -> Profile
+  sources/
+    types.ts                interface JobSource { id; fetch(): Promise<RawJob[]> }
+    greenhouse.ts           board slug -> postings
+    registry.ts             sources.yaml -> JobSource[]
+  pipeline/
+    normalize.ts            RawJob -> Job {id,title,company,location,url,text,updatedAt}
+    detectLanguage.ts       posting text -> 'ru' | 'en'
+    classifyLocation.ts     location string -> LocationTag[]
+    hardFilter.ts           stop-words, departments, explicit exclusions
+    screen.ts               cheap model, coarse score, cuts the long tail
+    judge.ts                strong model, rubric -> score + reasoning + citations
+    rank.ts                 sort, tier, take top-N
+  store/
+    seen.ts                 SQLite: what has already been sent
+  telegram/
+    bot.ts                  grammY, commands
+    progress.ts             edits a single status message in place
+    format.ts               job card rendering
+config/
+  profile.yaml              targets, stop-words, locations, thresholds, top-N
+  sources.yaml              source list
+```
+
+Boundaries: `sources/` knows nothing about matching, `pipeline/` knows nothing
+about Telegram, `telegram/` knows nothing about any specific job board. Adding a
+site is a new file under `sources/` plus a line in `sources.yaml`; nothing else
+is touched.
+
+### Flow of `/search`
+
+1. Reject any chat outside the allowlist.
+2. Reply `Searching...`; this one message is edited as progress advances.
+3. Fetch each configured source, normalise, detect language, classify location.
+4. `hardFilter` — stop-words, excluded departments.
+5. `seen.filterNew` — drop what was already sent (skipped for `/search all`).
+6. `screen` — cheap model in batches, cut to the plausible set.
+7. `judge` — strong model, bounded concurrency, rubric scoring.
+8. `rank` — sort, assign tiers, take top-N.
+9. Send cards, record them as seen, post a summary line.
+
+### Rubric
+
+| Criterion | Weight | What it measures |
+|---|---|---|
+| Stack | 30 | Overlap with the proficiency map in `profile.yaml`, weighted by how far each demanded skill sits from the declared level (see D-7) |
+| Domain | 25 | AI tooling, agents, evals, RAG, developer tools, reliability |
+| Seniority | 20 | Senior/Staff against the years and level demanded |
+| Role type | 15 | IC full-stack rewarded; people management, SRE and travel-heavy customer-facing penalised (see D-8) |
+| Location | 10 | remote > US relocation > Europe onsite |
+
+The judge returns JSON: `score`, per-criterion breakdown, quotes from the
+posting, matched experience bullets, and what is missing.
+
+### Job card
+
+```
+[tier] 82 - Staff Software Engineer, People Products
+Anthropic - remote: Remote-Friendly (Travel Required) | SF
+
+Stack 26/30 - Domain 22/25 - Seniority 17/20 - Role 12/15 - Location 5/10
+
+Matched:
+- "8+ years as a Fullstack or product engineer, tech lead"
+  <-> Senior Fullstack + tech lead on a 0-to-1 product
+- "shipped LLM-native features or applications"
+  <-> AI-powered code review tool on the Claude API
+
+Missing: no HR/people-domain experience
+
+<url>
+```
+
+Tier markers: green `>=75`, yellow `65-74`. Location markers: `remote`,
+`US relocation`, `Europe onsite`.
+
+### Commands
+
+| Command | Behaviour |
+|---|---|
+| `/search` | New matches only |
+| `/search all` | Full current top-N, ignoring history |
+| `/status` | Last run: counts per stage, how many were sent |
+| `/reset` | Clear the seen history |
+| `/help` | Command list |
+
+## Error handling
+
+- A source that fails is named in the summary; remaining sources still run.
+- Model errors and rate limits are retried with backoff. If they persist, the
+  cards already produced are sent and the summary states how many postings went
+  unscored.
+- A per-run budget cap in config bounds judge calls. Anything beyond it is
+  reported as unscored rather than silently dropped.
+- Missing `TELEGRAM_BOT_TOKEN` or `ANTHROPIC_API_KEY` fails at startup with a
+  message naming the variable.
+
+## Testing
+
+At least one happy path and one failure path per unit, written with the code.
+
+- `parseAboutMe` — a fixed table, and a malformed table.
+- `classifyLocation` — table-driven over real board strings, including
+  `Remote-Friendly, United States; San Francisco, CA | New York City, NY`.
+- `detectLanguage` — Russian and English samples, and a mixed-language posting.
+- `hardFilter`, `rank` and tiering — pure functions, table-driven.
+- `greenhouse` — a trimmed JSON fixture of the real payload.
+- `screen` / `judge` — mocked client. Asserts that the correct language column
+  reaches the prompt, that the proficiency map reaches it too, and that a
+  citation-less response is rejected.
+- Stack scoring under D-7 — a posting demanding a skill declared `basic` scores
+  lower than the same posting demanding one declared `expert`, and neither is
+  excluded. This is the regression test for the rule; without it the next edit to
+  `hardFilter` can quietly reintroduce skill-based exclusion.
+- End-to-end — board fixture plus mocked model and Telegram: cards are sent and
+  `seen` is written.
+
+Assertions pin expected values literally. A test that derives its expectation
+from the code under test asserts nothing.
+
+## Deferred to v1
+
+- **Per-user credentials.** Requires a UI and a way to reach a user's key from an
+  asynchronous Telegram webhook. Storing them server-side means holding other
+  people's secrets; the alternative is encrypting them into the webhook URL so
+  nothing is stored. Both were reviewed; the choice is deferred with the feature.
+- **Vercel deployment.** Serverless forbids long polling, so the bot moves to
+  webhooks, and the function time limit forces streaming cards as they are
+  judged instead of sending them in one batch at the end.
+- **Deduplication under zero storage.** `seen` needs a store. A zero-storage
+  deployment loses `/search` vs `/search all` and always returns the current
+  top-N.
+- **Resume customisation.** `about-me.md` is ~19 KB and does not fit in a URL
+  (~2 KB practical limit), so a shared deployment needs a store for it. Source
+  links and locations are a few hundred bytes and do fit.
+- **More sources.** The `JobSource` interface exists from day one; only the
+  Anthropic adapter is implemented.
+
+## Open items
+
+- `config/profile.yaml` is seeded from the calibration run and must be reviewed by
+  the owner before the first real run. Two parts:
+  - Target: Senior/Staff full-stack with an AI component. The stop-word list
+    starts empty and is filled by the owner from what the bot actually sends —
+    see D-8. Languages and tools never belong in it — see D-7.
+  - A proficiency map. This does not exist in `about-me.md`, which records what
+    was done rather than how well each tool is known, so without the map the
+    judge infers proficiency from context. The map replaces that inference and
+    drives the stack score. Confirmed by the owner on 2026-08-15:
+
+    | Skill | Level |
+    |---|---|
+    | TypeScript / JavaScript | expert |
+    | Node.js | expert |
+    | React | strong |
+    | PostgreSQL / SQL | strong |
+    | Kafka / event-driven | strong |
+    | LLM / prompt engineering / evals | strong |
+    | Data pipelines / ETL | strong |
+    | RAG / vector databases | working |
+    | AWS / S3 | working |
+    | Python | basic |
+    | Kubernetes / containers | basic |
+    | Rust / Go | none |
+
+    Scale: `expert` > `strong` > `working` > `basic` > `none`. Every entry except
+    the last three is inferred from `about-me.md`; the last three were stated
+    directly and are not derivable from it.
