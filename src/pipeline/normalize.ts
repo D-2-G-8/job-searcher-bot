@@ -11,12 +11,18 @@ const ENTITIES: Record<string, string> = {
   "&#39;": "'",
   "&apos;": "'",
   "&nbsp;": " ",
+  "&mdash;": "—",
+  "&ndash;": "–",
+  "&rsquo;": "'",
+  "&lsquo;": "'",
+  "&hellip;": "…",
 };
 
 function decodeEntities(input: string): string {
   return input
-    .replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (m) => ENTITIES[m] ?? m)
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)));
+    .replace(/&(amp|lt|gt|quot|#39|apos|nbsp|mdash|ndash|rsquo|lsquo|hellip);/g, (m) => ENTITIES[m] ?? m)
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)));
 }
 
 export function htmlToText(html: string): string {

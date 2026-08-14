@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { normalize } from "../../src/pipeline/normalize.ts";
 
@@ -39,5 +40,34 @@ describe("normalize", () => {
 
   it("produces empty text rather than throwing on a posting with no content", () => {
     expect(normalize({ ...raw, contentHtml: "" }, source).text).toBe("");
+  });
+
+  it("fully decodes all named and numeric entities in real fixture data", () => {
+    const fixtureData = readFileSync(
+      new URL("../fixtures/greenhouse-board.json", import.meta.url),
+      "utf8",
+    );
+    const { jobs } = JSON.parse(fixtureData) as {
+      jobs: Array<{ id: string; title: string; location: { name: string }; absolute_url: string; content: string; departments: Array<{ name: string }>; updated_at: string }>;
+    };
+
+    for (const rawJob of jobs) {
+      const job = normalize(
+        {
+          id: String(rawJob.id),
+          title: rawJob.title,
+          location: rawJob.location.name,
+          url: rawJob.absolute_url,
+          contentHtml: rawJob.content,
+          departments: rawJob.departments.map((d) => d.name),
+          updatedAt: rawJob.updated_at,
+        },
+        source,
+      );
+
+      // Assert no HTML entities (named or numeric) survive in the text
+      const undecodedEntity = /&(?:[a-z]+|#(?:\d+|x[0-9a-f]+));/i.exec(job.text);
+      expect(undecodedEntity).toBeNull();
+    }
   });
 });
