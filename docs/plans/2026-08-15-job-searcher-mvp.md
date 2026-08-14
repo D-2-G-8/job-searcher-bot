@@ -409,7 +409,10 @@ console.log(b.length, JSON.stringify(b[0], null, 2));
 '
 ```
 
-Expected: `12` bullets, the first one from Lada with non-empty `ru` and `en`. If the count is not 12, the real file changed — reconcile before continuing rather than loosening the parser.
+Expected: `11` bullets, the first one from Lada with non-empty `ru` and `en`. The
+file holds 13 pipe-delimited lines — a header, a separator, and 11 data rows. If
+the count differs, the real file changed — reconcile before continuing rather than
+loosening the parser.
 
 - [ ] **Step 8: Commit**
 
