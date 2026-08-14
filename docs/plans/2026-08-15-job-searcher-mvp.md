@@ -1476,275 +1476,280 @@ git commit -m "feat: track which postings have already been sent"
 
 ---
 
-### Task 8: The shared cached prompt prefix
+### Task 8: The keyword inventory
 
 **Files:**
-- Create: `src/pipeline/promptParts.ts`
-- Test: `tests/pipeline/promptParts.test.ts`
+- Create: `config/keywords.yaml`, `src/keywords/types.ts`, `src/keywords/loadKeywords.ts`, `src/keywords/canonical.ts`
+- Test: `tests/keywords/loadKeywords.test.ts`, `tests/keywords/canonical.test.ts`
 
 **Interfaces:**
-- Consumes: `Profile`, `Lang` (Tasks 2–3); `Job` (Task 4).
+- Consumes: nothing from earlier tasks.
 - Produces:
-  - `buildResumePrefix(profile: Profile, language: Lang): string`
-  - `buildSystemBlocks(profile: Profile, language: Lang): { type: "text"; text: string; cache_control?: { type: "ephemeral" } }[]`
-  - `renderJobForPrompt(job: Job, maxChars: number): string`
+  - `interface Cluster { name: string; keywords: string[] }`
+  - `interface KeywordInventory { clusters: Cluster[]; all: string[]; aliases: Map<string, string>; canonicalIndex: Map<string, string> }`
+  - `canonical(term: string): string`
+  - `loadKeywords(yaml: string): KeywordInventory`
 
-This is where **D-5** lives: the prefix carries the Russian bullet column for a Russian posting and the English column for an English one. Because the prefix differs by language it is a separate cache entry per language — correct, and cheap given the board is currently all English.
+`canonical` is the whole matching contract: it lowercases, collapses whitespace, and strips the characters that differ between spellings of the same term, so `Node.js`, `node js`, and `NODE.JS` all reduce to one key. It must NOT strip so much that distinct terms collide.
 
-The prefix must clear **4096 tokens** or the Haiku screen stage never caches (see Global Constraints). Step 5 measures it.
+`canonicalIndex` maps every canonical form — of each keyword and of each alias — to the inventory keyword it credits. It is what the matcher looks in.
 
-- [ ] **Step 1: Write the failing test**
+Per spec **D-9**, this file is hand-maintained and a model never rewrites it.
 
-`tests/pipeline/promptParts.test.ts`:
+- [ ] **Step 1: Create `config/keywords.yaml`**
+
+Use the file already prepared at `<workspace>/keywords.yaml` verbatim — it holds the owner's 11 keyword clusters and the alias table, with comments explaining why the file is hand-maintained. Copy it into `config/keywords.yaml` unchanged.
+
+- [ ] **Step 2: Write the failing tests**
+
+`tests/keywords/canonical.test.ts`:
 
 ```ts
 import { describe, expect, it } from "vitest";
-import { buildResumePrefix, buildSystemBlocks, renderJobForPrompt } from "../../src/pipeline/promptParts.ts";
-import type { Job } from "../../src/pipeline/types.ts";
-import type { Profile } from "../../src/profile/types.ts";
+import { canonical } from "../../src/keywords/canonical.ts";
 
-const profile: Profile = {
-  bullets: [
-    { company: "Lada", ru: "Вывела систему в production.", en: "Delivered a pipeline to production." },
-    { company: "Leroy", ru: "Запустила 0-to-1 продукт.", en: "Spearheaded a 0-to-1 product." },
-  ],
-  target: "Senior/Staff full-stack with AI",
-  stopWords: [],
-  excludedDepartments: [],
-  proficiency: { typescript: "expert", python: "basic", rust: "none" },
-  thresholds: { strong: 75, watch: 65 },
-  topN: 10,
-  maxJudge: 30,
-};
-
-describe("buildResumePrefix", () => {
-  it("uses the English bullets for an English posting (D-5)", () => {
-    const prefix = buildResumePrefix(profile, "en");
-    expect(prefix).toContain("Delivered a pipeline to production.");
-    expect(prefix).not.toContain("Вывела систему в production.");
+describe("canonical", () => {
+  it.each([
+    ["Node.js", "nodejs"],
+    ["node js", "nodejs"],
+    ["NODE.JS", "nodejs"],
+    ["  Node.js  ", "nodejs"],
+    ["event-driven", "eventdriven"],
+    ["event driven", "eventdriven"],
+    ["human-in-the-loop", "humanintheloop"],
+    ["0-to-1", "0to1"],
+    ["PostgreSQL", "postgresql"],
+    ["CI/CD", "cicd"],
+  ])("reduces %j to %j", (input, expected) => {
+    expect(canonical(input)).toBe(expected);
   });
 
-  it("uses the Russian bullets for a Russian posting (D-5)", () => {
-    const prefix = buildResumePrefix(profile, "ru");
-    expect(prefix).toContain("Вывела систему в production.");
-    expect(prefix).not.toContain("Delivered a pipeline to production.");
+  it("keeps distinct terms distinct", () => {
+    expect(canonical("React")).not.toBe(canonical("React Native"));
+    expect(canonical("evals")).not.toBe(canonical("evaluation"));
   });
 
-  it("includes every proficiency entry so the stack score can use it (D-7)", () => {
-    const prefix = buildResumePrefix(profile, "en");
-    expect(prefix).toContain("typescript: expert");
-    expect(prefix).toContain("python: basic");
-    expect(prefix).toContain("rust: none");
-  });
-
-  it("includes the target role", () => {
-    expect(buildResumePrefix(profile, "en")).toContain("Senior/Staff full-stack with AI");
-  });
-});
-
-describe("buildSystemBlocks", () => {
-  it("marks the last block for caching so the prefix is reused across postings", () => {
-    const blocks = buildSystemBlocks(profile, "en");
-    expect(blocks.at(-1)?.cache_control).toEqual({ type: "ephemeral" });
-  });
-});
-
-describe("renderJobForPrompt", () => {
-  const job: Job = {
-    id: "s:1",
-    sourceId: "s",
-    title: "Staff Software Engineer",
-    company: "Anthropic",
-    location: "Remote-Friendly | San Francisco, CA",
-    locationTags: ["remote", "usa"],
-    url: "https://example.com/1",
-    text: "x".repeat(500),
-    language: "en",
-    departments: ["Engineering"],
-    updatedAt: "2026-08-01T00:00:00Z",
-  };
-
-  it("includes id, title, location and department so the model can cite them", () => {
-    const rendered = renderJobForPrompt(job, 1000);
-    expect(rendered).toContain("s:1");
-    expect(rendered).toContain("Staff Software Engineer");
-    expect(rendered).toContain("Remote-Friendly | San Francisco, CA");
-    expect(rendered).toContain("Engineering");
-  });
-
-  it("marks a shortened description explicitly rather than silently cutting it", () => {
-    const rendered = renderJobForPrompt(job, 100);
-    expect(rendered).toContain("[description shortened");
+  it("returns an empty string for input with no alphanumerics", () => {
+    expect(canonical("  ---  ")).toBe("");
   });
 });
 ```
 
-- [ ] **Step 2: Run it and confirm it fails**
-
-Run: `npx vitest run tests/pipeline/promptParts.test.ts`
-Expected: FAIL — module does not resolve.
-
-- [ ] **Step 3: Write the module**
-
-`src/pipeline/promptParts.ts`:
+`tests/keywords/loadKeywords.test.ts`:
 
 ```ts
-import type { Lang, Profile } from "../profile/types.ts";
-import type { Job } from "./types.ts";
-
-export interface SystemBlock {
-  type: "text";
-  text: string;
-  cache_control?: { type: "ephemeral" };
-}
-
-const RUBRIC = `Scoring rubric — total 100 points:
-- Stack (0-30): overlap between what the posting demands and the proficiency map
-  below. Weight each demanded skill by the distance from the declared level:
-  expert = full credit, strong = near full, working = partial, basic = small,
-  none = zero. A demanded skill the candidate lacks LOWERS this score; it never
-  disqualifies the posting.
-- Domain (0-25): AI tooling, agents, evals, RAG, developer tools, reliability,
-  distributed data pipelines.
-- Seniority (0-20): how the demanded years and level line up with Senior/Staff.
-- Role type (0-15): individual-contributor full-stack scores high. People
-  management, SRE/on-call-centric roles, and travel-heavy customer-facing roles
-  score low. Do not exclude them — score them.
-- Location (0-10): remote scores highest, then US relocation, then Europe onsite.`;
-
-export function buildResumePrefix(profile: Profile, language: Lang): string {
-  const bullets = profile.bullets
-    .map((b) => `- [${b.company}] ${language === "ru" ? b.ru : b.en}`)
-    .join("\n");
-
-  const proficiency = Object.entries(profile.proficiency)
-    .map(([skill, level]) => `- ${skill}: ${level}`)
-    .join("\n");
-
-  return [
-    "You are screening job postings for one specific candidate.",
-    "",
-    "TARGET ROLE",
-    profile.target,
-    "",
-    "CANDIDATE EXPERIENCE",
-    bullets,
-    "",
-    "PROFICIENCY MAP (expert > strong > working > basic > none)",
-    proficiency,
-    "",
-    RUBRIC,
-  ].join("\n");
-}
-
-export function buildSystemBlocks(profile: Profile, language: Lang): SystemBlock[] {
-  return [
-    {
-      type: "text",
-      text: buildResumePrefix(profile, language),
-      cache_control: { type: "ephemeral" },
-    },
-  ];
-}
-
-export function renderJobForPrompt(job: Job, maxChars: number): string {
-  const body =
-    job.text.length <= maxChars
-      ? job.text
-      : `${job.text.slice(0, maxChars)}\n[description shortened from ${job.text.length} to ${maxChars} characters]`;
-
-  return [
-    `ID: ${job.id}`,
-    `TITLE: ${job.title}`,
-    `COMPANY: ${job.company}`,
-    `LOCATION: ${job.location}`,
-    `DEPARTMENTS: ${job.departments.join(", ") || "(none)"}`,
-    "DESCRIPTION:",
-    body,
-  ].join("\n");
-}
-```
-
-The prefix is built from `profile` alone and never interpolates a timestamp, a job id, or a counter — that is what keeps the cache prefix byte-identical across postings.
-
-- [ ] **Step 4: Run the tests**
-
-Run: `npx vitest run tests/pipeline/promptParts.test.ts`
-Expected: 7 passing.
-
-- [ ] **Step 5: Measure the prefix against the Haiku cache minimum**
-
-Run:
-
-```bash
-node --experimental-strip-types -e '
-import Anthropic from "@anthropic-ai/sdk";
 import { readFileSync } from "node:fs";
-import { loadProfile } from "./src/profile/loadProfile.ts";
-import { buildResumePrefix } from "./src/pipeline/promptParts.ts";
-const profile = loadProfile(
-  readFileSync("../about-me.md", "utf8"),
-  readFileSync("config/profile.yaml", "utf8"),
-);
-const client = new Anthropic();
-for (const model of ["claude-haiku-4-5", "claude-opus-5"]) {
-  const r = await client.messages.countTokens({
-    model,
-    messages: [{ role: "user", content: buildResumePrefix(profile, "en") }],
+import { describe, expect, it } from "vitest";
+import { loadKeywords } from "../../src/keywords/loadKeywords.ts";
+
+const real = readFileSync(new URL("../../config/keywords.yaml", import.meta.url), "utf8");
+
+describe("loadKeywords", () => {
+  it("loads every cluster from the real inventory", () => {
+    const inv = loadKeywords(real);
+    expect(inv.clusters.length).toBe(11);
+    expect(inv.clusters.map((c) => c.name)).toContain("reliability");
   });
-  console.log(model, r.input_tokens);
-}
-'
+
+  it("flattens every keyword into `all` without duplicates", () => {
+    const inv = loadKeywords(real);
+    expect(new Set(inv.all).size).toBe(inv.all.length);
+    expect(inv.all).toContain("Kafka");
+    expect(inv.all).toContain("PGVector");
+  });
+
+  it("indexes each keyword by its canonical form", () => {
+    const inv = loadKeywords(real);
+    expect(inv.canonicalIndex.get("nodejs")).toBe("Node.js");
+    expect(inv.canonicalIndex.get("postgresql")).toBe("PostgreSQL");
+  });
+
+  it("indexes aliases to the keyword they credit", () => {
+    const inv = loadKeywords(real);
+    expect(inv.canonicalIndex.get("largelanguagemodels")).toBe("LLM");
+    expect(inv.canonicalIndex.get("retrievalaugmentedgeneration")).toBe("RAG");
+  });
+
+  it("rejects an alias whose target is not a real keyword", () => {
+    const bad = `
+clusters:
+  - name: a
+    keywords: [Kafka]
+aliases:
+  streaming: Pulsar
+`;
+    expect(() => loadKeywords(bad)).toThrow(/Pulsar/);
+  });
+
+  it("rejects a file with no clusters", () => {
+    expect(() => loadKeywords("clusters: []\naliases: {}\n")).toThrow(/cluster/i);
+  });
+});
 ```
 
-Expected: `claude-haiku-4-5` above **4096**, `claude-opus-5` above **512**. If the Haiku count is under 4096, the screen stage will silently never cache — say so in the task report and stop rather than padding the prompt with filler to game the threshold.
+The alias-target test is the important one: an alias pointing at a keyword the inventory does not hold would silently credit coverage the resume never claimed, which is the one failure this file exists to prevent.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 3: Run them and confirm they fail**
+
+Run: `npx vitest run tests/keywords/`
+Expected: FAIL — modules do not resolve.
+
+- [ ] **Step 4: Write `canonical`**
+
+`src/keywords/canonical.ts`:
+
+```ts
+/**
+ * Reduces a term to the key used for matching. Two spellings of the same
+ * concept must reduce to the same key; two different concepts must not.
+ *
+ * Strips only what varies between spellings — case, surrounding space, and the
+ * punctuation people put inside technology names (`Node.js` / `node js`,
+ * `event-driven` / `event driven`). Digits are kept, because `0-to-1` and
+ * `React 18` mean something.
+ */
+export function canonical(term: string): string {
+  return term
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "");
+}
+```
+
+- [ ] **Step 5: Write the types and the loader**
+
+`src/keywords/types.ts`:
+
+```ts
+export interface Cluster {
+  name: string;
+  keywords: string[];
+}
+
+export interface KeywordInventory {
+  clusters: Cluster[];
+  /** Every keyword across every cluster, de-duplicated, in file order. */
+  all: string[];
+  /** Alias (as written in the file) -> the keyword it credits. */
+  aliases: Map<string, string>;
+  /** Canonical form of every keyword AND every alias -> the keyword it credits. */
+  canonicalIndex: Map<string, string>;
+}
+```
+
+`src/keywords/loadKeywords.ts`:
+
+```ts
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
+import { canonical } from "./canonical.ts";
+import type { KeywordInventory } from "./types.ts";
+
+const schema = z.object({
+  clusters: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        keywords: z.array(z.string().min(1)).min(1),
+      }),
+    )
+    .min(1, "config/keywords.yaml must define at least one cluster"),
+  aliases: z.record(z.string().min(1)).default({}),
+});
+
+export function loadKeywords(keywordsYaml: string): KeywordInventory {
+  const parsed = schema.safeParse(parseYaml(keywordsYaml));
+  if (!parsed.success) {
+    throw new Error(
+      `config/keywords.yaml is invalid — ${parsed.error.issues
+        .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
+        .join("; ")}`,
+    );
+  }
+
+  const { clusters, aliases } = parsed.data;
+
+  const all: string[] = [];
+  const seen = new Set<string>();
+  for (const cluster of clusters) {
+    for (const keyword of cluster.keywords) {
+      const key = canonical(keyword);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      all.push(keyword);
+    }
+  }
+
+  const canonicalIndex = new Map<string, string>();
+  for (const keyword of all) canonicalIndex.set(canonical(keyword), keyword);
+
+  const aliasMap = new Map<string, string>();
+  for (const [alias, target] of Object.entries(aliases)) {
+    // An alias pointing at a keyword the inventory does not hold would credit
+    // coverage the resume never claimed. Fail loudly instead.
+    const resolved = canonicalIndex.get(canonical(target));
+    if (resolved === undefined) {
+      throw new Error(
+        `config/keywords.yaml: alias ${JSON.stringify(alias)} points at ` +
+          `${JSON.stringify(target)}, which is not a keyword in any cluster.`,
+      );
+    }
+    aliasMap.set(alias, resolved);
+    canonicalIndex.set(canonical(alias), resolved);
+  }
+
+  return { clusters, all, aliases: aliasMap, canonicalIndex };
+}
+```
+
+- [ ] **Step 6: Run the tests and the type-checker**
+
+Run: `npx vitest run tests/keywords/ && npm run typecheck`
+Expected: all passing, no type errors.
+
+- [ ] **Step 7: Commit**
 
 ```bash
-git add src/pipeline/promptParts.ts tests/pipeline/promptParts.test.ts
-git commit -m "feat: build the cached, language-aware resume prompt prefix"
+git add config/keywords.yaml src/keywords tests/keywords
+git commit -m "feat: load the hand-maintained keyword inventory"
 ```
 
 ---
 
-### Task 9: The screen stage
+### Task 9: The deterministic screen
 
 **Files:**
 - Create: `src/pipeline/screen.ts`
 - Test: `tests/pipeline/screen.test.ts`
 
 **Interfaces:**
-- Consumes: `Job` (Task 4), `Profile` (Task 3), `buildSystemBlocks` / `renderJobForPrompt` (Task 8).
+- Consumes: `Job` (Task 4), `KeywordInventory` + `canonical` (Task 8).
 - Produces:
-  - `interface ScreenResult { job: Job; coarseScore: number }`
-  - `screen(client: MessagesClient, jobs: Job[], profile: Profile, opts?: { batchSize?: number; cutoff?: number }): Promise<ScreenResult[]>`
-  - `type MessagesClient = { messages: { parse(params: unknown): Promise<{ parsed_output: unknown; stop_reason: string | null }> } }`
+  - `interface ScreenResult { job: Job; inventoryHits: string[] }`
+  - `screen(jobs: Job[], inventory: KeywordInventory, floor: number): ScreenResult[]`
 
-Model: `claude-haiku-4-5`, batches of 25 postings, `effort: "low"`, `max_tokens: 4096`. Returns everything at or above `cutoff` (default 40), sorted descending. Haiku 4.5 predates the parameter removals, but do not set `temperature` anyway — the pipeline stays uniform.
+Per spec **D-10** this stage makes **no model call**. A posting the owner covers at 95% necessarily shares most of its required vocabulary with her inventory, so a posting carrying almost none of her keywords cannot reach the threshold. Measured to calibrate: the strongest real postings carried 7-17 of her keywords, so a floor of 3 keeps them with wide margin.
 
 - [ ] **Step 1: Write the failing test**
 
 `tests/pipeline/screen.test.ts`:
 
 ```ts
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { screen } from "../../src/pipeline/screen.ts";
+import { loadKeywords } from "../../src/keywords/loadKeywords.ts";
 import type { Job } from "../../src/pipeline/types.ts";
-import type { Profile } from "../../src/profile/types.ts";
 
-const profile: Profile = {
-  bullets: [{ company: "Lada", ru: "RU-BULLET", en: "EN-BULLET" }],
-  target: "Senior/Staff full-stack with AI",
-  stopWords: [],
-  excludedDepartments: [],
-  proficiency: { typescript: "expert" },
-  thresholds: { strong: 75, watch: 65 },
-  topN: 10,
-  maxJudge: 30,
-};
+const inventory = loadKeywords(`
+clusters:
+  - name: core
+    keywords: [Node.js, Kafka, PostgreSQL, React, TypeScript]
+aliases:
+  nodejs: Node.js
+  large language models: LLM
+`.replace("  large language models: LLM\n", ""));
 
-function job(id: string, language: "en" | "ru" = "en"): Job {
+function job(id: string, text: string): Job {
   return {
     id,
     sourceId: "s",
@@ -1753,99 +1758,414 @@ function job(id: string, language: "en" | "ru" = "en"): Job {
     location: "San Francisco, CA",
     locationTags: ["usa"],
     url: `https://example.com/${id}`,
-    text: "Build backend systems.",
-    language,
+    text,
+    language: "en",
     departments: [],
     updatedAt: "2026-08-01T00:00:00Z",
   };
 }
 
-function clientReturning(scores: Record<string, number>) {
-  const parse = vi.fn(async (params: any) => ({
-    stop_reason: "end_turn",
-    parsed_output: {
-      scores: params.messages[0].content
-        .match(/ID: (\S+)/g)
-        .map((m: string) => m.slice(4))
-        .map((id: string) => ({ id, score: scores[id] ?? 0 })),
-    },
-  }));
-  return { client: { messages: { parse } }, parse };
-}
-
 describe("screen", () => {
-  it("keeps postings at or above the cutoff and drops the rest", async () => {
-    const { client } = clientReturning({ "s:1": 80, "s:2": 10, "s:3": 55 });
-    const result = await screen(client as any, [job("s:1"), job("s:2"), job("s:3")], profile, {
-      cutoff: 40,
-    });
-    expect(result.map((r) => r.job.id)).toEqual(["s:1", "s:3"]);
+  it("keeps a posting whose text carries at least `floor` inventory keywords", () => {
+    const jobs = [job("s:1", "We use Node.js, Kafka and PostgreSQL in production.")];
+    const kept = screen(jobs, inventory, 3);
+    expect(kept.map((r) => r.job.id)).toEqual(["s:1"]);
+    expect(kept[0]?.inventoryHits.sort()).toEqual(["Kafka", "Node.js", "PostgreSQL"]);
   });
 
-  it("sorts by coarse score, highest first", async () => {
-    const { client } = clientReturning({ "s:1": 50, "s:2": 90 });
-    const result = await screen(client as any, [job("s:1"), job("s:2")], profile, { cutoff: 0 });
-    expect(result.map((r) => r.coarseScore)).toEqual([90, 50]);
+  it("drops a posting below the floor", () => {
+    const jobs = [job("s:2", "We use Kafka only.")];
+    expect(screen(jobs, inventory, 3)).toEqual([]);
   });
 
-  it("batches rather than sending one request per posting", async () => {
-    const { client, parse } = clientReturning({});
-    const jobs = Array.from({ length: 60 }, (_, i) => job(`s:${i}`));
-    await screen(client as any, jobs, profile, { batchSize: 25, cutoff: 0 });
-    expect(parse).toHaveBeenCalledTimes(3);
+  it("counts a keyword once however many times it appears", () => {
+    const jobs = [job("s:3", "Kafka Kafka Kafka Kafka.")];
+    expect(screen(jobs, inventory, 2)).toEqual([]);
   });
 
-  it("groups by posting language so each batch gets the right resume column (D-5)", async () => {
-    const { client, parse } = clientReturning({});
-    await screen(client as any, [job("s:1", "en"), job("s:2", "ru")], profile, { cutoff: 0 });
-    const prefixes = parse.mock.calls.map((c: any[]) => c[0].system[0].text);
-    expect(prefixes.some((p: string) => p.includes("EN-BULLET"))).toBe(true);
-    expect(prefixes.some((p: string) => p.includes("RU-BULLET"))).toBe(true);
+  it("matches through an alias", () => {
+    const jobs = [job("s:4", "Strong NodeJS, Kafka and PostgreSQL experience.")];
+    const kept = screen(jobs, inventory, 3);
+    expect(kept[0]?.inventoryHits).toContain("Node.js");
   });
 
-  it("uses the cheap model and marks the prefix cacheable", async () => {
-    const { client, parse } = clientReturning({});
-    await screen(client as any, [job("s:1")], profile, { cutoff: 0 });
-    const params = parse.mock.calls[0]![0] as any;
-    expect(params.model).toBe("claude-haiku-4-5");
-    expect(params.system[0].cache_control).toEqual({ type: "ephemeral" });
-    expect(params.temperature).toBeUndefined();
+  it("matches case-insensitively and across punctuation", () => {
+    const jobs = [job("s:5", "node.js, KAFKA, postgresql")];
+    expect(screen(jobs, inventory, 3)).toHaveLength(1);
   });
 
-  it("drops a batch whose response is unusable instead of aborting the run", async () => {
-    const parse = vi.fn(async () => ({ stop_reason: "refusal", parsed_output: null }));
-    const result = await screen({ messages: { parse } } as any, [job("s:1")], profile, {
-      cutoff: 0,
-    });
-    expect(result).toEqual([]);
+  it("does not match a keyword inside a longer word", () => {
+    const jobs = [job("s:6", "Reactive programming and Kafkaesque processes.")];
+    expect(screen(jobs, inventory, 1)).toEqual([]);
+  });
+
+  it("sorts survivors by hit count, most first", () => {
+    const jobs = [
+      job("s:7", "Node.js, Kafka, PostgreSQL"),
+      job("s:8", "Node.js, Kafka, PostgreSQL, React, TypeScript"),
+    ];
+    expect(screen(jobs, inventory, 3).map((r) => r.job.id)).toEqual(["s:8", "s:7"]);
+  });
+
+  it("makes no model call — the function takes no client", () => {
+    expect(screen.length).toBe(3);
   });
 });
 ```
+
+The word-boundary test is the one that matters: matching `React` inside `Reactive` would inflate every score.
 
 - [ ] **Step 2: Run it and confirm it fails**
 
 Run: `npx vitest run tests/pipeline/screen.test.ts`
 Expected: FAIL — module does not resolve.
 
-- [ ] **Step 3: Write the screen stage**
+- [ ] **Step 3: Write the screen**
 
 `src/pipeline/screen.ts`:
 
 ```ts
-import { z } from "zod";
-import type { Lang, Profile } from "../profile/types.ts";
-import { buildSystemBlocks, renderJobForPrompt } from "./promptParts.ts";
+import { canonical } from "../keywords/canonical.ts";
+import type { KeywordInventory } from "../keywords/types.ts";
 import type { Job } from "./types.ts";
-
-export const SCREEN_MODEL = "claude-haiku-4-5";
-const DEFAULT_BATCH_SIZE = 25;
-const DEFAULT_CUTOFF = 40;
-const JOB_CHARS_FOR_SCREEN = 1200;
 
 export interface ScreenResult {
   job: Job;
-  coarseScore: number;
+  inventoryHits: string[];
 }
+
+/**
+ * Deterministic pre-filter (spec D-10). No model call: a posting the owner
+ * covers at 95% necessarily shares most of its required vocabulary with her
+ * inventory, so a posting carrying almost none of it cannot clear the bar.
+ */
+export function screen(
+  jobs: Job[],
+  inventory: KeywordInventory,
+  floor: number,
+): ScreenResult[] {
+  const results: ScreenResult[] = [];
+
+  for (const job of jobs) {
+    // Tokenise once per posting, then look every token up. Scanning the text
+    // once per keyword would be O(text x inventory) and would also have to
+    // re-solve word boundaries for each pattern.
+    const tokens = tokenise(job.text);
+    const hits = new Set<string>();
+
+    for (const gram of tokens) {
+      const keyword = inventory.canonicalIndex.get(gram);
+      if (keyword !== undefined) hits.add(keyword);
+    }
+
+    if (hits.size >= floor) {
+      results.push({ job, inventoryHits: [...hits] });
+    }
+  }
+
+  return results.sort((a, b) => b.inventoryHits.length - a.inventoryHits.length);
+}
+
+const MAX_PHRASE_WORDS = 4;
+
+/**
+ * Every 1..MAX_PHRASE_WORDS word window of the text, in canonical form, so a
+ * multi-word keyword like "workflow orchestration" can be found. Splitting on
+ * non-alphanumerics gives the word boundaries: "Kafkaesque" tokenises as one
+ * word and cannot match "Kafka".
+ */
+function tokenise(text: string): Set<string> {
+  const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const grams = new Set<string>();
+  for (let i = 0; i < words.length; i += 1) {
+    for (let n = 1; n <= MAX_PHRASE_WORDS && i + n <= words.length; n += 1) {
+      grams.add(canonical(words.slice(i, i + n).join(" ")));
+    }
+  }
+  return grams;
+}
+```
+
+- [ ] **Step 4: Run the tests**
+
+Run: `npx vitest run tests/pipeline/screen.test.ts`
+Expected: all passing.
+
+- [ ] **Step 5: Calibrate against the real fixture**
+
+Run:
+
+```bash
+node --experimental-strip-types -e '
+import { readFileSync } from "node:fs";
+import { loadKeywords } from "./src/keywords/loadKeywords.ts";
+import { createGreenhouseSource } from "./src/sources/greenhouse.ts";
+import { normalize } from "./src/pipeline/normalize.ts";
+import { screen } from "./src/pipeline/screen.ts";
+const inv = loadKeywords(readFileSync("config/keywords.yaml", "utf8"));
+const board = readFileSync("tests/fixtures/greenhouse-board.json", "utf8");
+const src = createGreenhouseSource({
+  id: "anthropic", company: "Anthropic", board: "anthropic",
+  fetchFn: async () => new Response(board, { status: 200 }),
+});
+const jobs = (await src.fetch()).map((r) => normalize(r, src));
+for (const r of screen(jobs, inv, 0)) {
+  console.log(r.inventoryHits.length, r.job.title, "|", r.inventoryHits.join(", "));
+}
+'
+```
+
+Report the counts in your report. This is a calibration reading, not a pass/fail gate — but if every real posting scores 0 or 1, the tokeniser is broken and you should report that rather than proceed.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/pipeline/screen.ts tests/pipeline/screen.test.ts
+git commit -m "feat: deterministic keyword screen with no model call"
+```
+
+---
+
+### Task 10: Requirement extraction and coverage
+
+**Files:**
+- Create: `src/pipeline/extract.ts`, `src/pipeline/coverage.ts`
+- Modify: `src/pipeline/types.ts` — replace `Breakdown`, `Verdict`, and `ScoredJob` with the coverage types below
+- Test: `tests/pipeline/extract.test.ts`, `tests/pipeline/coverage.test.ts`
+
+**Interfaces:**
+- Consumes: `Job` (Task 4), `KeywordInventory` + `canonical` (Task 8), `MessagesClient`.
+- Produces:
+  - `interface MessagesClient { messages: { parse(params: unknown): Promise<{ parsed_output: unknown; stop_reason: string | null }> } }`
+  - `extractRequirements(client, job): Promise<string[] | null>`
+  - `interface Coverage { required: string[]; matched: { required: string; creditedTo: string }[]; missing: string[]; percent: number }`
+  - `computeCoverage(required: string[], inventory: KeywordInventory): Coverage`
+  - `interface ScoredJob { job: Job; coverage: Coverage; band: Band }`
+  - `type Band = "apply" | "close" | "below"`
+
+Model: `claude-opus-5`, one request per posting, `effort: "high"`, `max_tokens: 8192`. Thinking is on by default — do not pass a `thinking` field, and never set `temperature`, `top_p`, or `top_k`.
+
+Per spec **D-4a**, every extracted keyword must appear in the posting's own text. An extracted term that cannot be located there is dropped before coverage is computed: a "missing keyword" the owner then writes into her resume must be a keyword the posting actually used.
+
+- [ ] **Step 1: Write the failing tests**
+
+`tests/pipeline/coverage.test.ts`:
+
+```ts
+import { describe, expect, it } from "vitest";
+import { computeCoverage } from "../../src/pipeline/coverage.ts";
+import { loadKeywords } from "../../src/keywords/loadKeywords.ts";
+
+const inventory = loadKeywords(`
+clusters:
+  - name: core
+    keywords: [Node.js, Kafka, PostgreSQL, LLM, tech lead]
+aliases:
+  large language models: LLM
+  technical lead: tech lead
+`);
+
+describe("computeCoverage", () => {
+  it("credits an exact match", () => {
+    const c = computeCoverage(["Kafka"], inventory);
+    expect(c.percent).toBe(100);
+    expect(c.matched).toEqual([{ required: "Kafka", creditedTo: "Kafka" }]);
+    expect(c.missing).toEqual([]);
+  });
+
+  it("credits a match that differs only in spelling", () => {
+    expect(computeCoverage(["node.js"], inventory).percent).toBe(100);
+  });
+
+  it("credits a match through an alias, naming the inventory keyword", () => {
+    const c = computeCoverage(["large language models"], inventory);
+    expect(c.matched[0]).toEqual({
+      required: "large language models",
+      creditedTo: "LLM",
+    });
+  });
+
+  it("reports an uncovered requirement as missing", () => {
+    const c = computeCoverage(["Kafka", "Rust"], inventory);
+    expect(c.missing).toEqual(["Rust"]);
+    expect(c.percent).toBe(50);
+  });
+
+  it("rounds the percentage to a whole number", () => {
+    const c = computeCoverage(["Kafka", "Rust", "Go"], inventory);
+    expect(c.percent).toBe(33);
+  });
+
+  it("counts a requirement once when the posting repeats it", () => {
+    const c = computeCoverage(["Kafka", "kafka"], inventory);
+    expect(c.required).toHaveLength(1);
+    expect(c.percent).toBe(100);
+  });
+
+  it("returns 0 rather than dividing by zero on an empty requirement list", () => {
+    expect(computeCoverage([], inventory)).toEqual({
+      required: [],
+      matched: [],
+      missing: [],
+      percent: 0,
+    });
+  });
+});
+```
+
+`tests/pipeline/extract.test.ts`:
+
+```ts
+import { describe, expect, it, vi } from "vitest";
+import { extractRequirements } from "../../src/pipeline/extract.ts";
+import type { Job } from "../../src/pipeline/types.ts";
+
+function job(text: string): Job {
+  return {
+    id: "s:1",
+    sourceId: "s",
+    title: "Staff Software Engineer",
+    company: "Anthropic",
+    location: "San Francisco, CA",
+    locationTags: ["usa"],
+    url: "https://example.com/1",
+    text,
+    language: "en",
+    departments: [],
+    updatedAt: "2026-08-01T00:00:00Z",
+  };
+}
+
+function client(output: unknown, stopReason = "end_turn") {
+  const parse = vi.fn(async () => ({ parsed_output: output, stop_reason: stopReason }));
+  return { client: { messages: { parse } }, parse };
+}
+
+describe("extractRequirements", () => {
+  it("returns the keywords the model extracted", async () => {
+    const { client: c } = client({ keywords: ["Kafka", "PostgreSQL"] });
+    const j = job("We need Kafka and PostgreSQL experience.");
+    expect(await extractRequirements(c as any, j)).toEqual(["Kafka", "PostgreSQL"]);
+  });
+
+  it("drops a keyword that does not appear in the posting text (D-4a)", async () => {
+    const { client: c } = client({ keywords: ["Kafka", "Rust"] });
+    const j = job("We need Kafka experience.");
+    expect(await extractRequirements(c as any, j)).toEqual(["Kafka"]);
+  });
+
+  it("locates a keyword case-insensitively and across punctuation", async () => {
+    const { client: c } = client({ keywords: ["node.js"] });
+    const j = job("Strong NodeJS background required.");
+    expect(await extractRequirements(c as any, j)).toEqual(["node.js"]);
+  });
+
+  it("uses the strong model and sets no forbidden parameters", async () => {
+    const { client: c, parse } = client({ keywords: ["Kafka"] });
+    await extractRequirements(c as any, job("Kafka"));
+    const params = parse.mock.calls[0]![0] as any;
+    expect(params.model).toBe("claude-opus-5");
+    expect(params.temperature).toBeUndefined();
+    expect(params.top_p).toBeUndefined();
+    expect(params.top_k).toBeUndefined();
+    expect(params.thinking).toBeUndefined();
+    expect(params.output_config.effort).toBe("high");
+  });
+
+  it("returns null on a refusal rather than pretending the posting has no requirements", async () => {
+    const { client: c } = client(null, "refusal");
+    expect(await extractRequirements(c as any, job("Kafka"))).toBeNull();
+  });
+
+  it("returns null when the request throws", async () => {
+    const parse = vi.fn().mockRejectedValue(new Error("network down"));
+    expect(await extractRequirements({ messages: { parse } } as any, job("Kafka"))).toBeNull();
+  });
+});
+```
+
+Note the distinction the last two tests draw: a failed extraction returns `null`, never `[]`. An empty list would compute as 0% coverage and look like a real verdict.
+
+- [ ] **Step 2: Run them and confirm they fail**
+
+Run: `npx vitest run tests/pipeline/extract.test.ts tests/pipeline/coverage.test.ts`
+Expected: FAIL — modules do not resolve.
+
+- [ ] **Step 3: Replace the scoring types**
+
+In `src/pipeline/types.ts`, delete `Breakdown` and `Verdict`, and replace `ScoredJob`:
+
+```ts
+export type Band = "apply" | "close" | "below";
+
+export interface Coverage {
+  /** The posting's required keywords, as the posting phrased them, de-duplicated. */
+  required: string[];
+  matched: { required: string; creditedTo: string }[];
+  missing: string[];
+  /** matched / required, 0-100, rounded. 0 when there are no requirements. */
+  percent: number;
+}
+
+export interface ScoredJob {
+  job: Job;
+  coverage: Coverage;
+  band: Band;
+}
+```
+
+`RunSummary` stays where it is. Leave `Job`, `LocationTag` and `Tier` alone — `Tier` is now unused and is removed in Task 11 with the ranker that used it.
+
+- [ ] **Step 4: Write `computeCoverage`**
+
+`src/pipeline/coverage.ts`:
+
+```ts
+import { canonical } from "../keywords/canonical.ts";
+import type { KeywordInventory } from "../keywords/types.ts";
+import type { Coverage } from "./types.ts";
+
+export function computeCoverage(
+  required: string[],
+  inventory: KeywordInventory,
+): Coverage {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const term of required) {
+    const key = canonical(term);
+    if (key === "" || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(term);
+  }
+
+  const matched: { required: string; creditedTo: string }[] = [];
+  const missing: string[] = [];
+
+  for (const term of unique) {
+    const creditedTo = inventory.canonicalIndex.get(canonical(term));
+    if (creditedTo === undefined) missing.push(term);
+    else matched.push({ required: term, creditedTo });
+  }
+
+  return {
+    required: unique,
+    matched,
+    missing,
+    percent: unique.length === 0 ? 0 : Math.round((matched.length / unique.length) * 100),
+  };
+}
+```
+
+- [ ] **Step 5: Write `extractRequirements`**
+
+`src/pipeline/extract.ts`:
+
+```ts
+import { z } from "zod";
+import { canonical } from "../keywords/canonical.ts";
+import type { Job } from "./types.ts";
+
+export const EXTRACT_MODEL = "claude-opus-5";
 
 export interface MessagesClient {
   messages: {
@@ -1853,534 +2173,196 @@ export interface MessagesClient {
   };
 }
 
-const screenSchema = z.object({
-  scores: z.array(z.object({ id: z.string(), score: z.number().min(0).max(100) })),
-});
+const schema = z.object({ keywords: z.array(z.string()) });
 
-function chunk<T>(items: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
-}
-
-export async function screen(
-  client: MessagesClient,
-  jobs: Job[],
-  profile: Profile,
-  opts: { batchSize?: number; cutoff?: number } = {},
-): Promise<ScreenResult[]> {
-  const batchSize = opts.batchSize ?? DEFAULT_BATCH_SIZE;
-  const cutoff = opts.cutoff ?? DEFAULT_CUTOFF;
-
-  const byLanguage = new Map<Lang, Job[]>();
-  for (const job of jobs) {
-    const bucket = byLanguage.get(job.language) ?? [];
-    bucket.push(job);
-    byLanguage.set(job.language, bucket);
-  }
-
-  const results: ScreenResult[] = [];
-
-  for (const [language, languageJobs] of byLanguage) {
-    const system = buildSystemBlocks(profile, language);
-
-    for (const batch of chunk(languageJobs, batchSize)) {
-      const byId = new Map(batch.map((j) => [j.id, j]));
-      const prompt = [
-        "Give each posting below a rough 0-100 fit score using the rubric.",
-        "This is a fast triage pass — do not explain, just score.",
-        "Return one entry per posting, using the exact ID given.",
-        "",
-        batch.map((j) => renderJobForPrompt(j, JOB_CHARS_FOR_SCREEN)).join("\n\n---\n\n"),
-      ].join("\n");
-
-      let parsed: unknown;
-      let stopReason: string | null;
-      try {
-        const response = await client.messages.parse({
-          model: SCREEN_MODEL,
-          max_tokens: 4096,
-          output_config: { effort: "low", format: toJsonSchema() },
-          system,
-          messages: [{ role: "user", content: prompt }],
-        });
-        parsed = response.parsed_output;
-        stopReason = response.stop_reason;
-      } catch {
-        continue; // a failed batch costs coverage, not the run — reported in the summary
-      }
-
-      if (stopReason === "refusal") continue;
-      const validated = screenSchema.safeParse(parsed);
-      if (!validated.success) continue;
-
-      for (const entry of validated.data.scores) {
-        const job = byId.get(entry.id);
-        if (job && entry.score >= cutoff) {
-          results.push({ job, coarseScore: entry.score });
-        }
-      }
-    }
-  }
-
-  return results.sort((a, b) => b.coarseScore - a.coarseScore);
-}
-
-function toJsonSchema() {
-  return {
-    type: "json_schema" as const,
-    schema: {
-      type: "object",
-      properties: {
-        scores: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              id: { type: "string" },
-              score: { type: "integer" },
-            },
-            required: ["id", "score"],
-            additionalProperties: false,
-          },
-        },
-      },
-      required: ["scores"],
-      additionalProperties: false,
-    },
-  };
-}
-```
-
-`output_config.format` is used rather than a tool, because the screen stage needs data, not an action. The raw JSON schema is written by hand instead of via `zodOutputFormat` so the structure the API sees is explicit in this file.
-
-- [ ] **Step 4: Run the tests**
-
-Run: `npx vitest run tests/pipeline/screen.test.ts`
-Expected: 6 passing.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add src/pipeline/screen.ts tests/pipeline/screen.test.ts
-git commit -m "feat: coarse-screen postings with the cheap model"
-```
-
----
-
-### Task 10: The judge stage
-
-**Files:**
-- Create: `src/pipeline/judge.ts`
-- Test: `tests/pipeline/judge.test.ts`
-
-**Interfaces:**
-- Consumes: `ScreenResult`, `MessagesClient` (Task 9); `Verdict` (Task 4); `Profile` (Task 3); prompt parts (Task 8).
-- Produces:
-  - `judge(client: MessagesClient, candidates: ScreenResult[], profile: Profile, opts?: { concurrency?: number; onProgress?: (done: number, total: number) => void }): Promise<{ scored: { job: Job; verdict: Verdict }[]; unscored: number }>`
-
-Model: `claude-opus-5`, one request per posting, `effort: "high"`, `max_tokens: 8192` (thinking is on by default and shares that budget). Bounded concurrency of 4. Per **D-4**, a verdict without quotes is retried once and then dropped.
-
-- [ ] **Step 1: Write the failing test**
-
-`tests/pipeline/judge.test.ts`:
-
-```ts
-import { describe, expect, it, vi } from "vitest";
-import { judge } from "../../src/pipeline/judge.ts";
-import type { Job } from "../../src/pipeline/types.ts";
-import type { Profile } from "../../src/profile/types.ts";
-
-const profile: Profile = {
-  bullets: [{ company: "Lada", ru: "RU-BULLET", en: "EN-BULLET" }],
-  target: "Senior/Staff full-stack with AI",
-  stopWords: [],
-  excludedDepartments: [],
-  proficiency: { typescript: "expert", python: "basic" },
-  thresholds: { strong: 75, watch: 65 },
-  topN: 10,
-  maxJudge: 30,
-};
-
-function job(id: string, language: "en" | "ru" = "en"): Job {
-  return {
-    id,
-    sourceId: "s",
-    title: `Role ${id}`,
-    company: "Anthropic",
-    location: "San Francisco, CA",
-    locationTags: ["usa"],
-    url: `https://example.com/${id}`,
-    text: "Build backend systems.",
-    language,
-    departments: [],
-    updatedAt: "2026-08-01T00:00:00Z",
-  };
-}
-
-const goodVerdict = {
-  score: 82,
-  breakdown: { stack: 26, domain: 22, seniority: 17, roleType: 12, location: 5 },
-  quotes: ["8+ years as a Fullstack engineer", "shipped LLM-native features"],
-  matchedBullets: ["Delivered a pipeline to production"],
-  missing: "no HR-domain experience",
-};
-
-function clientReturning(...outputs: unknown[]) {
-  const parse = vi.fn();
-  for (const out of outputs) {
-    parse.mockResolvedValueOnce({ stop_reason: "end_turn", parsed_output: out });
-  }
-  parse.mockResolvedValue({ stop_reason: "end_turn", parsed_output: goodVerdict });
-  return { client: { messages: { parse } }, parse };
-}
-
-describe("judge", () => {
-  it("returns a verdict per candidate", async () => {
-    const { client } = clientReturning(goodVerdict, goodVerdict);
-    const result = await judge(
-      client as any,
-      [{ job: job("s:1"), coarseScore: 80 }, { job: job("s:2"), coarseScore: 70 }],
-      profile,
-    );
-    expect(result.scored).toHaveLength(2);
-    expect(result.scored[0]?.verdict.score).toBe(82);
-    expect(result.unscored).toBe(0);
-  });
-
-  it("retries once when the verdict carries no quotes, then accepts the retry (D-4)", async () => {
-    const { client, parse } = clientReturning({ ...goodVerdict, quotes: [] }, goodVerdict);
-    const result = await judge(client as any, [{ job: job("s:1"), coarseScore: 80 }], profile);
-    expect(parse).toHaveBeenCalledTimes(2);
-    expect(result.scored).toHaveLength(1);
-  });
-
-  it("drops the posting and counts it as unscored when both attempts lack quotes (D-4)", async () => {
-    const noQuotes = { ...goodVerdict, quotes: [] };
-    const parse = vi.fn().mockResolvedValue({ stop_reason: "end_turn", parsed_output: noQuotes });
-    const result = await judge(
-      { messages: { parse } } as any,
-      [{ job: job("s:1"), coarseScore: 80 }],
-      profile,
-    );
-    expect(result.scored).toHaveLength(0);
-    expect(result.unscored).toBe(1);
-  });
-
-  it("counts a posting as unscored when the request keeps failing", async () => {
-    const parse = vi.fn().mockRejectedValue(new Error("network down"));
-    const result = await judge(
-      { messages: { parse } } as any,
-      [{ job: job("s:1"), coarseScore: 80 }],
-      profile,
-    );
-    expect(result.scored).toHaveLength(0);
-    expect(result.unscored).toBe(1);
-  });
-
-  it("uses the strong model and sets no forbidden parameters", async () => {
-    const { client, parse } = clientReturning(goodVerdict);
-    await judge(client as any, [{ job: job("s:1"), coarseScore: 80 }], profile);
-    const params = parse.mock.calls[0]![0] as any;
-    expect(params.model).toBe("claude-opus-5");
-    expect(params.temperature).toBeUndefined();
-    expect(params.top_p).toBeUndefined();
-    expect(params.thinking).toBeUndefined();
-    expect(params.output_config.effort).toBe("high");
-  });
-
-  it("sends the Russian resume column for a Russian posting (D-5)", async () => {
-    const { client, parse } = clientReturning(goodVerdict);
-    await judge(client as any, [{ job: job("s:1", "ru"), coarseScore: 80 }], profile);
-    expect((parse.mock.calls[0]![0] as any).system[0].text).toContain("RU-BULLET");
-  });
-
-  it("reports progress as verdicts land", async () => {
-    const { client } = clientReturning(goodVerdict, goodVerdict);
-    const seen: number[] = [];
-    await judge(
-      client as any,
-      [{ job: job("s:1"), coarseScore: 80 }, { job: job("s:2"), coarseScore: 70 }],
-      profile,
-      { onProgress: (done) => seen.push(done) },
-    );
-    expect(seen).toEqual([1, 2]);
-  });
-});
-```
-
-- [ ] **Step 2: Run it and confirm it fails**
-
-Run: `npx vitest run tests/pipeline/judge.test.ts`
-Expected: FAIL — module does not resolve.
-
-- [ ] **Step 3: Write the judge stage**
-
-`src/pipeline/judge.ts`:
-
-```ts
-import { z } from "zod";
-import type { Profile } from "../profile/types.ts";
-import { buildSystemBlocks, renderJobForPrompt } from "./promptParts.ts";
-import type { MessagesClient, ScreenResult } from "./screen.ts";
-import type { Job, Verdict } from "./types.ts";
-
-export const JUDGE_MODEL = "claude-opus-5";
-const DEFAULT_CONCURRENCY = 4;
-const JOB_CHARS_FOR_JUDGE = 6000;
-
-const verdictSchema = z.object({
-  score: z.number().int().min(0).max(100),
-  breakdown: z.object({
-    stack: z.number().int().min(0).max(30),
-    domain: z.number().int().min(0).max(25),
-    seniority: z.number().int().min(0).max(20),
-    roleType: z.number().int().min(0).max(15),
-    location: z.number().int().min(0).max(10),
-  }),
-  quotes: z.array(z.string()),
-  matchedBullets: z.array(z.string()),
-  missing: z.string(),
-});
-
-const JUDGE_FORMAT = {
+const FORMAT = {
   type: "json_schema" as const,
   schema: {
     type: "object",
-    properties: {
-      score: { type: "integer" },
-      breakdown: {
-        type: "object",
-        properties: {
-          stack: { type: "integer" },
-          domain: { type: "integer" },
-          seniority: { type: "integer" },
-          roleType: { type: "integer" },
-          location: { type: "integer" },
-        },
-        required: ["stack", "domain", "seniority", "roleType", "location"],
-        additionalProperties: false,
-      },
-      quotes: { type: "array", items: { type: "string" } },
-      matchedBullets: { type: "array", items: { type: "string" } },
-      missing: { type: "string" },
-    },
-    required: ["score", "breakdown", "quotes", "matchedBullets", "missing"],
+    properties: { keywords: { type: "array", items: { type: "string" } } },
+    required: ["keywords"],
     additionalProperties: false,
   },
 };
 
-export interface JudgeOutcome {
-  scored: { job: Job; verdict: Verdict }[];
-  unscored: number;
-}
+const PROMPT = [
+  "Extract the skills, technologies and practices this posting REQUIRES of a",
+  "candidate — the terms an applicant tracking system would match a resume",
+  "against.",
+  "",
+  "Include: named technologies, languages, tools, platforms, methodologies, and",
+  "named practices (for example: incident response, code review, mentoring).",
+  "Include seniority and role terms the posting demands (for example: tech lead,",
+  "full-stack).",
+  "",
+  "Exclude: company values, culture statements, mission language, benefits, and",
+  "anything about how the team feels. Exclude generic verbs.",
+  "",
+  "Copy each term EXACTLY as the posting writes it. Do not translate, expand an",
+  "acronym, or normalise the spelling — a term that does not appear verbatim in",
+  "the posting is discarded.",
+].join("\n");
 
-function buildPrompt(job: Job, insist: boolean): string {
-  return [
-    "Score this posting against the rubric.",
-    "",
-    "Return: the total score, the per-criterion breakdown, 2-3 VERBATIM quotes",
-    "from the posting, 2-3 candidate experience bullets they match, and what the",
-    "candidate is missing.",
-    insist
-      ? "Your previous answer contained no quotes. Quotes are mandatory: copy them word for word from the DESCRIPTION below."
-      : "Quotes must be copied word for word from the DESCRIPTION below.",
-    "",
-    renderJobForPrompt(job, JOB_CHARS_FOR_JUDGE),
-  ].join("\n");
-}
-
-async function judgeOne(
+export async function extractRequirements(
   client: MessagesClient,
   job: Job,
-  profile: Profile,
-): Promise<Verdict | null> {
-  const system = buildSystemBlocks(profile, job.language);
+): Promise<string[] | null> {
+  let parsed: unknown;
+  let stopReason: string | null;
 
-  for (const insist of [false, true]) {
-    let parsed: unknown;
-    let stopReason: string | null;
-    try {
-      const response = await client.messages.parse({
-        model: JUDGE_MODEL,
-        max_tokens: 8192,
-        output_config: { effort: "high", format: JUDGE_FORMAT },
-        system,
-        messages: [{ role: "user", content: buildPrompt(job, insist) }],
-      });
-      parsed = response.parsed_output;
-      stopReason = response.stop_reason;
-    } catch {
-      continue;
-    }
-
-    if (stopReason === "refusal") continue;
-    const validated = verdictSchema.safeParse(parsed);
-    if (!validated.success) continue;
-    // D-4: a verdict with no citations is a number the model invented.
-    if (validated.data.quotes.length === 0) continue;
-    return validated.data;
+  try {
+    const response = await client.messages.parse({
+      model: EXTRACT_MODEL,
+      max_tokens: 8192,
+      output_config: { effort: "high", format: FORMAT },
+      messages: [
+        {
+          role: "user",
+          content: `${PROMPT}\n\nPOSTING TITLE: ${job.title}\n\nPOSTING TEXT:\n${job.text}`,
+        },
+      ],
+    });
+    parsed = response.parsed_output;
+    stopReason = response.stop_reason;
+  } catch {
+    return null;
   }
 
-  return null;
-}
+  if (stopReason === "refusal") return null;
+  const validated = schema.safeParse(parsed);
+  if (!validated.success) return null;
 
-export async function judge(
-  client: MessagesClient,
-  candidates: ScreenResult[],
-  profile: Profile,
-  opts: { concurrency?: number; onProgress?: (done: number, total: number) => void } = {},
-): Promise<JudgeOutcome> {
-  const concurrency = opts.concurrency ?? DEFAULT_CONCURRENCY;
-  const scored: { job: Job; verdict: Verdict }[] = [];
-  let unscored = 0;
-  let done = 0;
-  let next = 0;
-
-  async function worker(): Promise<void> {
-    while (next < candidates.length) {
-      const candidate = candidates[next++]!;
-      const verdict = await judgeOne(client, candidate.job, profile);
-      if (verdict) scored.push({ job: candidate.job, verdict });
-      else unscored += 1;
-      done += 1;
-      opts.onProgress?.(done, candidates.length);
-    }
-  }
-
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, candidates.length) }, worker),
-  );
-
-  return { scored, unscored };
+  // D-4a: a requirement the owner is told she is missing must be one the
+  // posting actually used. Anything not locatable in the text is dropped.
+  const haystack = canonical(job.text);
+  return validated.data.keywords.filter((k) => {
+    const key = canonical(k);
+    return key !== "" && haystack.includes(key);
+  });
 }
 ```
 
-The SDK already retries 429 and 5xx with backoff (`maxRetries` defaults to 2), so this loop adds only the D-4 citation retry rather than a second transport-level retry stack.
+- [ ] **Step 6: Run the tests and the type-checker**
 
-- [ ] **Step 4: Run the tests**
+Run: `npx vitest run tests/pipeline/ && npm run typecheck`
+Expected: all passing. Type errors from the removed `Verdict` are expected in files Task 11 and Task 12 replace — if any appear outside `rank.ts` and `format.ts`, report them rather than patching those files here.
 
-Run: `npx vitest run tests/pipeline/judge.test.ts`
-Expected: 7 passing.
-
-- [ ] **Step 5: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
-git add src/pipeline/judge.ts tests/pipeline/judge.test.ts
-git commit -m "feat: score postings against the rubric with citation enforcement"
+git add src/pipeline/extract.ts src/pipeline/coverage.ts src/pipeline/types.ts tests/pipeline
+git commit -m "feat: extract posting requirements and compute keyword coverage"
 ```
 
 ---
 
-### Task 11: Ranking and tiering
+### Task 11: Banding and ranking
 
 **Files:**
-- Create: `src/pipeline/rank.ts`
-- Test: `tests/pipeline/rank.test.ts`
+- Modify: `src/pipeline/rank.ts` (replace its contents), `src/pipeline/types.ts` (drop the now-unused `Tier`)
+- Modify: `config/profile.yaml` — replace `thresholds` and delete `proficiency`
+- Test: `tests/pipeline/rank.test.ts` (replace its contents)
 
 **Interfaces:**
-- Consumes: `Verdict`, `Job`, `ScoredJob`, `Tier` (Task 4); `Profile` (Task 3).
-- Produces:
-  - `rank(scored: { job: Job; verdict: Verdict }[], profile: Profile): { sent: ScoredJob[]; belowCount: number }`
+- Consumes: `Job`, `Coverage`, `Band`, `ScoredJob` (Task 10); `Profile` (Task 3).
+- Produces: `rank(scored: { job: Job; coverage: Coverage }[], profile: Profile): { sent: ScoredJob[]; belowCount: number }`
 
-Per **D-2**: `>= strong` is `strong`, `>= watch` is `watch`, below that is counted but not sent; `sent` is capped at `topN`.
+Per spec **D-2a**: `>= apply` (default 95) is "apply — you clear the ATS"; `>= close` (default 80) is "close — worth editing the resume for"; below that is counted, not sent. The lower band exists because a posting at 88% with four missing keywords she has actually done but worded differently is the highest-value item the bot can surface.
 
-- [ ] **Step 1: Write the failing test**
+`config/profile.yaml`'s `proficiency` map is deleted: with the rubric gone nothing reads it, and spec D-7's rule now lives in the coverage arithmetic. Its `thresholds` become `{ apply: 95, close: 80 }`.
 
-`tests/pipeline/rank.test.ts`:
+- [ ] **Step 1: Update `config/profile.yaml`**
+
+Replace the `thresholds` block and delete the whole `proficiency` block:
+
+```yaml
+# Coverage bands, as percentages (spec D-2a).
+#   apply — you clear the ATS keyword filter for this posting
+#   close — worth editing the resume for; the missing list says what to add
+thresholds:
+  apply: 95
+  close: 80
+```
+
+Leave `target`, `stopWords`, `excludedDepartments`, `topN` and `maxJudge` in place. `loadProfile`'s zod schema and its tests must be updated to match, including the refinement, which now reads `close <= apply`.
+
+- [ ] **Step 2: Write the failing test**
+
+`tests/pipeline/rank.test.ts` (replacing the old file):
 
 ```ts
 import { describe, expect, it } from "vitest";
 import { rank } from "../../src/pipeline/rank.ts";
-import type { Job, Verdict } from "../../src/pipeline/types.ts";
+import type { Coverage, Job } from "../../src/pipeline/types.ts";
 import type { Profile } from "../../src/profile/types.ts";
 
-const profile: Profile = {
+const profile = {
   bullets: [],
   target: "t",
   stopWords: [],
   excludedDepartments: [],
-  proficiency: {},
-  thresholds: { strong: 75, watch: 65 },
+  thresholds: { apply: 95, close: 80 },
   topN: 3,
   maxJudge: 30,
-};
+} as unknown as Profile;
 
-function entry(id: string, score: number) {
-  const job = {
-    id,
-    sourceId: "s",
-    title: id,
-    company: "Anthropic",
-    location: "SF",
-    locationTags: ["usa"],
-    url: `https://example.com/${id}`,
-    text: "t",
-    language: "en",
-    departments: [],
-    updatedAt: "2026-08-01T00:00:00Z",
-  } as Job;
-  const verdict = {
-    score,
-    breakdown: { stack: 0, domain: 0, seniority: 0, roleType: 0, location: 0 },
-    quotes: ["q"],
-    matchedBullets: ["m"],
-    missing: "",
-  } as Verdict;
-  return { job, verdict };
+function entry(id: string, percent: number) {
+  const job = { id, title: id, url: `https://example.com/${id}` } as Job;
+  const coverage = { required: [], matched: [], missing: [], percent } as Coverage;
+  return { job, coverage };
 }
 
 describe("rank", () => {
-  it("assigns tiers at the configured thresholds", () => {
-    const { sent } = rank([entry("a", 82), entry("b", 70), entry("c", 64)], profile);
-    expect(sent.map((s) => [s.job.id, s.tier])).toEqual([
-      ["a", "strong"],
-      ["b", "watch"],
+  it("bands at the configured thresholds", () => {
+    const { sent } = rank([entry("a", 96), entry("b", 85), entry("c", 40)], profile);
+    expect(sent.map((s) => [s.job.id, s.band])).toEqual([
+      ["a", "apply"],
+      ["b", "close"],
     ]);
   });
 
-  it("treats a score exactly on a threshold as belonging to that tier", () => {
-    const { sent } = rank([entry("a", 75), entry("b", 65)], profile);
-    expect(sent.map((s) => s.tier)).toEqual(["strong", "watch"]);
+  it("treats a percentage exactly on a threshold as inside that band", () => {
+    const { sent } = rank([entry("a", 95), entry("b", 80)], profile);
+    expect(sent.map((s) => s.band)).toEqual(["apply", "close"]);
   });
 
-  it("counts below-tier postings without sending them", () => {
-    const { sent, belowCount } = rank([entry("a", 82), entry("b", 20), entry("c", 10)], profile);
+  it("counts below-band postings without sending them", () => {
+    const { sent, belowCount } = rank([entry("a", 96), entry("b", 10), entry("c", 5)], profile);
     expect(sent).toHaveLength(1);
     expect(belowCount).toBe(2);
   });
 
-  it("sorts by score descending", () => {
-    const { sent } = rank([entry("a", 70), entry("b", 90), entry("c", 80)], profile);
+  it("sorts by coverage descending", () => {
+    const { sent } = rank([entry("a", 82), entry("b", 99), entry("c", 90)], profile);
     expect(sent.map((s) => s.job.id)).toEqual(["b", "c", "a"]);
   });
 
   it("caps the sent list at topN", () => {
     const { sent } = rank(
-      [entry("a", 95), entry("b", 90), entry("c", 85), entry("d", 80)],
+      [entry("a", 99), entry("b", 98), entry("c", 97), entry("d", 96)],
       profile,
     );
     expect(sent).toHaveLength(3);
   });
 
-  it("returns an empty list without throwing when nothing was scored", () => {
+  it("returns an empty result without throwing when nothing was scored", () => {
     expect(rank([], profile)).toEqual({ sent: [], belowCount: 0 });
   });
 });
 ```
 
-- [ ] **Step 2: Run it and confirm it fails**
+- [ ] **Step 3: Run it and confirm it fails**
 
 Run: `npx vitest run tests/pipeline/rank.test.ts`
-Expected: FAIL — module does not resolve.
+Expected: FAIL — `rank` still returns tiers.
 
-- [ ] **Step 3: Write the ranker**
+- [ ] **Step 4: Rewrite the ranker**
 
 `src/pipeline/rank.ts`:
 
 ```ts
 import type { Profile } from "../profile/types.ts";
-import type { Job, ScoredJob, Tier, Verdict } from "./types.ts";
+import type { Band, Coverage, Job, ScoredJob } from "./types.ts";
 
 export interface RankResult {
   sent: ScoredJob[];
@@ -2388,38 +2370,42 @@ export interface RankResult {
 }
 
 export function rank(
-  scored: { job: Job; verdict: Verdict }[],
+  scored: { job: Job; coverage: Coverage }[],
   profile: Profile,
 ): RankResult {
-  const { strong, watch } = profile.thresholds;
+  const { apply, close } = profile.thresholds;
 
-  const tiered: ScoredJob[] = scored.map(({ job, verdict }) => ({
+  const banded: ScoredJob[] = scored.map(({ job, coverage }) => ({
     job,
-    verdict,
-    tier: (verdict.score >= strong ? "strong" : verdict.score >= watch ? "watch" : "below") as Tier,
+    coverage,
+    band: (coverage.percent >= apply
+      ? "apply"
+      : coverage.percent >= close
+        ? "close"
+        : "below") as Band,
   }));
 
-  const sendable = tiered
-    .filter((s) => s.tier !== "below")
-    .sort((a, b) => b.verdict.score - a.verdict.score);
+  const sendable = banded
+    .filter((s) => s.band !== "below")
+    .sort((a, b) => b.coverage.percent - a.coverage.percent);
 
   return {
     sent: sendable.slice(0, profile.topN),
-    belowCount: tiered.filter((s) => s.tier === "below").length,
+    belowCount: banded.filter((s) => s.band === "below").length,
   };
 }
 ```
 
-- [ ] **Step 4: Run the tests**
+- [ ] **Step 5: Run the full suite and the type-checker**
 
-Run: `npx vitest run tests/pipeline/rank.test.ts`
-Expected: 6 passing.
+Run: `npm test && npm run typecheck`
+Expected: `rank` and `loadProfile` tests pass. `format.ts` will not type-check until Task 12 — report that, do not patch it here.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add src/pipeline/rank.ts tests/pipeline/rank.test.ts
-git commit -m "feat: rank scored postings into tiers"
+git add src/pipeline/rank.ts src/pipeline/types.ts src/profile config/profile.yaml tests
+git commit -m "feat: band postings by coverage percentage"
 ```
 
 ---
@@ -2427,21 +2413,18 @@ git commit -m "feat: rank scored postings into tiers"
 ### Task 12: Card and summary rendering
 
 **Files:**
-- Create: `src/telegram/format.ts`
-- Test: `tests/telegram/format.test.ts`
+- Modify: `src/telegram/format.ts` (replace its contents)
+- Test: `tests/telegram/format.test.ts` (replace its contents)
 
 **Interfaces:**
-- Consumes: `ScoredJob`, `LocationTag`, `RunSummary` (Task 4).
-- Produces:
-  - `formatCard(scored: ScoredJob): string`
-  - `formatSummary(summary: RunSummary, sentCount: number): string`
-  - `formatLocationTags(tags: LocationTag[]): string`
+- Consumes: `ScoredJob`, `LocationTag`, `RunSummary` (Tasks 4 and 10).
+- Produces: `formatCard(scored: ScoredJob): string`, `formatSummary(summary: RunSummary, sentCount: number): string`, `formatLocationTags(tags: LocationTag[]): string`
 
-Plain text, no Markdown parse mode — job titles contain `+`, `|`, `(`, `-` and would otherwise need escaping for every Telegram formatting dialect.
+The **missing list is the product**. A card at 88% whose four missing keywords the owner has actually done is worth more than a card at 96%, because she can act on it. Render it prominently, never truncate it silently, and group nothing away.
 
 - [ ] **Step 1: Write the failing test**
 
-`tests/telegram/format.test.ts`:
+`tests/telegram/format.test.ts` (replacing the old file):
 
 ```ts
 import { describe, expect, it } from "vitest";
@@ -2459,48 +2442,67 @@ const scored: ScoredJob = {
     url: "https://job-boards.greenhouse.io/anthropic/jobs/1",
     text: "t",
     language: "en",
-    departments: ["Engineering & Design - Product"],
+    departments: [],
     updatedAt: "2026-08-01T00:00:00Z",
   },
-  verdict: {
-    score: 82,
-    breakdown: { stack: 26, domain: 22, seniority: 17, roleType: 12, location: 5 },
-    quotes: ["8+ years as a Fullstack or product engineer"],
-    matchedBullets: ["Senior Fullstack and tech lead on a 0-to-1 product"],
-    missing: "no HR/people-domain experience",
+  coverage: {
+    required: ["Fullstack", "tech lead", "LLM-native", "HR systems"],
+    matched: [
+      { required: "Fullstack", creditedTo: "full-stack" },
+      { required: "tech lead", creditedTo: "tech lead" },
+      { required: "LLM-native", creditedTo: "LLM" },
+    ],
+    missing: ["HR systems"],
+    percent: 75,
   },
-  tier: "strong",
+  band: "close",
 };
 
 describe("formatCard", () => {
-  it("leads with the tier marker, score and title", () => {
+  it("leads with the band marker, percentage and title", () => {
     expect(formatCard(scored).split("\n")[0]).toBe(
-      "🟢 82 · Staff Software Engineer, People Products",
+      "🟡 75% · Staff Software Engineer, People Products",
     );
   });
 
-  it("shows the full per-criterion breakdown", () => {
-    expect(formatCard(scored)).toContain(
-      "Stack 26/30 · Domain 22/25 · Seniority 17/20 · Role 12/15 · Location 5/10",
-    );
+  it("states how many requirements were covered out of how many", () => {
+    expect(formatCard(scored)).toContain("Covered 3 of 4 required keywords");
   });
 
-  it("includes the quotes, the matched bullets, the gap and the link", () => {
+  it("lists every missing keyword — this is the actionable part", () => {
+    expect(formatCard(scored)).toContain("Missing: HR systems");
+  });
+
+  it("uses the green marker for the apply band", () => {
+    const applyBand = { ...scored, band: "apply" as const, coverage: { ...scored.coverage, percent: 96 } };
+    expect(formatCard(applyBand).startsWith("🟢 96% ")).toBe(true);
+  });
+
+  it("says so plainly when nothing is missing", () => {
+    const full = {
+      ...scored,
+      band: "apply" as const,
+      coverage: { ...scored.coverage, missing: [], percent: 100 },
+    };
+    expect(formatCard(full)).toContain("Nothing missing");
+  });
+
+  it("includes the location label and the link", () => {
     const card = formatCard(scored);
-    expect(card).toContain("8+ years as a Fullstack or product engineer");
-    expect(card).toContain("Senior Fullstack and tech lead on a 0-to-1 product");
-    expect(card).toContain("no HR/people-domain experience");
+    expect(card).toContain("🏠 remote");
     expect(card).toContain("https://job-boards.greenhouse.io/anthropic/jobs/1");
   });
 
-  it("uses the yellow marker for the watch tier", () => {
-    const watch = { ...scored, tier: "watch" as const, verdict: { ...scored.verdict, score: 70 } };
-    expect(formatCard(watch).startsWith("🟡 70 ")).toBe(true);
-  });
-
-  it("omits the missing line when there is no gap to report", () => {
-    const noGap = { ...scored, verdict: { ...scored.verdict, missing: "" } };
-    expect(formatCard(noGap)).not.toContain("Missing:");
+  it("never silently truncates the missing list", () => {
+    const many = {
+      ...scored,
+      coverage: {
+        ...scored.coverage,
+        missing: Array.from({ length: 25 }, (_, i) => `kw-${i}`),
+      },
+    };
+    const card = formatCard(many);
+    for (let i = 0; i < 25; i += 1) expect(card).toContain(`kw-${i}`);
   });
 });
 
@@ -2531,7 +2533,6 @@ describe("formatSummary", () => {
   it("accounts for every stage so a small result set is explainable", () => {
     const text = formatSummary(summary, 10);
     expect(text).toContain("427");
-    expect(text).toContain("249");
     expect(text).toContain("already sent: 12");
     expect(text).toContain("below the bar: 18");
     expect(text).toContain("not scored: 2");
@@ -2539,8 +2540,9 @@ describe("formatSummary", () => {
   });
 
   it("names a failed source instead of hiding it", () => {
-    const text = formatSummary({ ...summary, sourceErrors: ["anthropic: 503"] }, 0);
-    expect(text).toContain("anthropic: 503");
+    expect(formatSummary({ ...summary, sourceErrors: ["anthropic: 503"] }, 0)).toContain(
+      "anthropic: 503",
+    );
   });
 
   it("says plainly when nothing cleared the bar", () => {
@@ -2552,9 +2554,9 @@ describe("formatSummary", () => {
 - [ ] **Step 2: Run it and confirm it fails**
 
 Run: `npx vitest run tests/telegram/format.test.ts`
-Expected: FAIL — module does not resolve.
+Expected: FAIL — `formatCard` still renders a rubric breakdown.
 
-- [ ] **Step 3: Write the formatter**
+- [ ] **Step 3: Rewrite the formatter**
 
 `src/telegram/format.ts`:
 
@@ -2570,29 +2572,26 @@ export function formatLocationTags(tags: LocationTag[]): string {
 }
 
 export function formatCard(scored: ScoredJob): string {
-  const { job, verdict, tier } = scored;
-  const marker = tier === "strong" ? "🟢" : "🟡";
-  const b = verdict.breakdown;
+  const { job, coverage, band } = scored;
+  const marker = band === "apply" ? "🟢" : "🟡";
 
   const lines = [
-    `${marker} ${verdict.score} · ${job.title}`,
+    `${marker} ${coverage.percent}% · ${job.title}`,
     `${job.company} · ${formatLocationTags(job.locationTags)}: ${job.location}`,
     "",
-    `Stack ${b.stack}/30 · Domain ${b.domain}/25 · Seniority ${b.seniority}/20 · ` +
-      `Role ${b.roleType}/15 · Location ${b.location}/10`,
+    `Covered ${coverage.matched.length} of ${coverage.required.length} required keywords.`,
     "",
-    "Matched:",
-    ...verdict.quotes.map((q, i) => {
-      const bullet = verdict.matchedBullets[i];
-      return bullet ? `• "${q}"\n  ↔ ${bullet}` : `• "${q}"`;
-    }),
   ];
 
-  if (verdict.missing.trim() !== "") {
-    lines.push("", `Missing: ${verdict.missing}`);
+  // The missing list is the product: it is what she adds to her resume to
+  // clear the filter. Never abbreviate it.
+  if (coverage.missing.length === 0) {
+    lines.push("Nothing missing — your resume covers every requirement.");
+  } else {
+    lines.push(`Missing: ${coverage.missing.join(", ")}`);
   }
-  lines.push("", job.url);
 
+  lines.push("", job.url);
   return lines.join("\n");
 }
 
@@ -2600,13 +2599,11 @@ export function formatSummary(summary: RunSummary, sentCount: number): string {
   const lines = [
     `Fetched ${summary.fetched} · after filters ${summary.filtered} · ` +
       `already sent: ${summary.alreadySent}`,
-    `Screened to ${summary.screened} · judged ${summary.judged} · ` +
+    `Screened to ${summary.screened} · scored ${summary.judged} · ` +
       `below the bar: ${summary.below} · not scored: ${summary.unscored}`,
     `sent: ${sentCount}`,
   ];
-  if (sentCount === 0) {
-    lines.push("Nothing cleared the bar this run.");
-  }
+  if (sentCount === 0) lines.push("Nothing cleared the bar this run.");
   if (summary.sourceErrors.length > 0) {
     lines.push(`Source failures: ${summary.sourceErrors.join("; ")}`);
   }
@@ -2614,21 +2611,31 @@ export function formatSummary(summary: RunSummary, sentCount: number): string {
 }
 ```
 
-- [ ] **Step 4: Run the tests**
+- [ ] **Step 4: Run the tests and the type-checker**
 
-Run: `npx vitest run tests/telegram/format.test.ts`
-Expected: all passing.
+Run: `npm test && npm run typecheck`
+Expected: all passing, no type errors — this task closes the last of the `Verdict` removal.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add src/telegram/format.ts tests/telegram/format.test.ts
-git commit -m "feat: render job cards and the run summary"
+git commit -m "feat: render coverage cards with the missing-keyword list"
 ```
 
 ---
 
 ### Task 13: The run orchestration
+
+> **⚠️ SUPERSEDED — DO NOT DISPATCH AS WRITTEN.** This task was written against
+> the rubric-scoring design that the spec amendment replaced. It still calls a
+> `judge(client, candidates, profile)` that no longer exists, passes a client to
+> `screen`, which no longer takes one, and threads a `Verdict` that has been
+> replaced by `Coverage`. It will be rewritten from the interfaces Tasks 8-12
+> actually ship, rather than from a guess about them — writing it against
+> imagined signatures is how the `@anthropic-ai/sdk` version defect got into this
+> plan in the first place.
+
 
 **Files:**
 - Create: `src/run.ts`
@@ -3318,6 +3325,16 @@ git commit -m "feat: Telegram bot with progress updates and commands"
 ---
 
 ### Task 15: End-to-end verification against the live board
+
+> **⚠️ SUPERSEDED — DO NOT DISPATCH AS WRITTEN.** This task was written against
+> the rubric-scoring design that the spec amendment replaced. It still calls a
+> `judge(client, candidates, profile)` that no longer exists, passes a client to
+> `screen`, which no longer takes one, and threads a `Verdict` that has been
+> replaced by `Coverage`. It will be rewritten from the interfaces Tasks 8-12
+> actually ship, rather than from a guess about them — writing it against
+> imagined signatures is how the `@anthropic-ai/sdk` version defect got into this
+> plan in the first place.
+
 
 **Files:**
 - Create: `tests/e2e/pipeline.test.ts`

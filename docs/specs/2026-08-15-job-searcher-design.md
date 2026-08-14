@@ -281,3 +281,132 @@ from the code under test asserts nothing.
     Scale: `expert` > `strong` > `working` > `basic` > `none`. Every entry except
     the last three is inferred from `about-me.md`; the last three were stated
     directly and are not derivable from it.
+
+
+---
+
+# AMENDMENT — keyword coverage replaces rubric scoring
+
+Date: 2026-08-15, mid-implementation (Tasks 1-7 complete or in flight)
+Amends: `docs/specs/2026-08-15-job-searcher-design.md`
+
+## Why this amendment exists
+
+The original spec measured **semantic fit**: how well a posting suits the owner,
+scored 0-100 across five weighted criteria. The owner has since stated what the
+95% in the original request meant, and it is a different quantity: her HR filters
+are ATS keyword matchers, and she needs her **resume to contain >95% of a
+posting's keywords** to reach their top-5 and be called.
+
+Those are not the same measurement, and the original analysis that concluded
+"95 is unreachable, the ceiling is 82" was correct about semantic fit and
+irrelevant to what she asked for. D-1 and D-2 argue from that analysis and are
+superseded below.
+
+## The measurement, stated precisely
+
+Coverage is directional and its denominator decides everything.
+
+- **Direction:** posting → resume. What fraction of the *posting's* keywords does
+  the *resume* contain. Not the reverse.
+- **Denominator:** the posting's **required skills**, not every term in its text.
+
+Measured on the live Anthropic board before deciding:
+
+| Denominator | Coverage of the owner's 68 keywords |
+|---|---|
+| The full posting text | 4-25% |
+| The requirements section only | high — the top posting demands Fullstack, tech lead, LLM-native, end-to-end, architecture, production, and her list carries all six |
+
+An ATS matches required skills against a résumé, not prose against prose. In that
+denominator 95% is both achievable and meaningful; against the full text it is
+neither. Choosing the wrong denominator would have produced a bot that reports
+9% for a posting she is an excellent ATS match for.
+
+## Decisions
+
+**D-1 (superseded). Score is a rubric total, not a similarity number.**
+Retired. The five-criterion rubric measured semantic fit, which is not what the
+owner's filter measures. Retained in history because D-4's citation requirement
+was built on it and survives in amended form as D-4a.
+
+**D-2 (superseded). Tiers and a top-N, not a single hard threshold.**
+Retired in its reasoning — the reasoning was that 95 is unreachable, which is
+false for coverage. Tiers survive for a different reason, restated as D-2a.
+
+**D-1a. The score is keyword coverage: matched required keywords ÷ required
+keywords, as a percentage.**
+One number, defined by counting, not by a model's judgement of fit. A model is
+still used to *extract* the posting's required keywords and to *resolve synonyms*,
+but the arithmetic is arithmetic. This is what makes 95% a meaningful gate rather
+than a number a model invented.
+
+**D-2a. Two bands, and the lower one is the actionable one.**
+`>= 95%` is "apply — you clear the ATS". `>= 80%` is "close — worth editing the
+resume for". Below 80% is counted and not sent. The lower band exists because a
+posting at 88% with four missing keywords she has actually done but worded
+differently is the highest-value item the bot can surface: a resume edit converts
+it into a top-5 placement. Both thresholds live in config.
+
+**D-3 (unchanged). Location is a tag and a scoring input, never a hard filter.**
+Still holds. Location no longer contributes points — there are no points — so it
+is now purely a label on the card.
+
+**D-4a. Every reported keyword must be traceable to the posting's text.**
+The citation requirement from D-4 survives the metric change and matters more,
+not less: a "missing keyword" the owner then writes into her resume must be a
+keyword the posting actually used. The extraction step returns each keyword as
+the posting phrased it, and a keyword that cannot be located in the posting text
+is dropped. Without this the bot invents resume advice.
+
+**D-5 (unchanged). Resume column is selected by the posting's language.**
+Still holds, and now also governs which language the keyword list is matched in.
+
+**D-6 (unchanged). Deduplication keyed on job id plus `updatedAt`.**
+
+**D-7 (amended). A missing skill lowers coverage; it does not exclude the
+posting.** The principle survives intact — the mechanism changes. There is no
+proficiency-weighted stack score any more; a skill the owner lacks is simply a
+keyword she does not cover, which lowers the percentage and appears in the
+missing list. `hardFilter` still must never consult skills. The regression test
+written for Task 6 stands unchanged and still guards the rule.
+
+**D-8 (unchanged). Unwanted kinds of work are penalised, not stop-worded.**
+`stopWords` still ships empty and still records only what the owner has seen and
+rejected. Note the mechanism weakened: with the rubric gone there is no "role
+type" criterion to penalise a management posting, so an unwanted *kind of work*
+with high keyword overlap will now score high. This is a real consequence of the
+change and the owner accepts it — the missing-keyword report is the product, and
+she can read the title.
+
+**D-9 (new). The owner's keyword list is hand-maintained configuration, not
+model-extracted from the resume.**
+It lives in `config/keywords.yaml`, seeded from the list she supplied, grouped as
+she grouped it. Deriving it from `about-me.md` with a model would put a model's
+opinion of her skills between her and her own filter results, and she could not
+see or correct it. Grouping is preserved because it lets a report say "the whole
+reliability cluster is missing" instead of listing eight keywords.
+
+**D-10 (new). The cheap screen is deterministic string matching, not a model.**
+A posting the owner covers at 95% necessarily shares most of its required
+vocabulary with her keyword list, so a posting containing almost none of her
+keywords cannot reach the threshold. The screen counts her keywords present in
+the posting text and drops those below a floor. Measured to calibrate the floor:
+the strongest postings carried 7-17 of her keywords, so a floor of 3 keeps them
+with wide margin. This removes a model call from the hot path entirely — the
+previous design spent one on 250 postings per run.
+
+## What this changes in the build
+
+Unaffected, already built: Tasks 1-7 — scaffold, resume parser, profile config,
+language and location classification, source adapter, normalisation and hard
+filtering, seen store. Every one sits below the scoring layer.
+
+Rewritten: Tasks 8-12. `Verdict` and `Breakdown` in the committed
+`src/pipeline/types.ts` encode the five rubric criteria and are replaced by
+`Coverage`. `config/profile.yaml`'s `proficiency` map and `thresholds` lose their
+meaning and are replaced.
+
+Cost consequence: the run gets cheaper, not dearer. The old design made one
+cheap-model call per 25 postings plus one strong-model call per finalist. The new
+one makes no model call in the screen and one per finalist.
