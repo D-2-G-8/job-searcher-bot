@@ -60,7 +60,7 @@
 ### Task 1: Project scaffold and environment validation
 
 **Files:**
-- Create: `package.json`, `tsconfig.json`, `vitest.config.ts`, `.gitignore`, `.env.example`
+- Create: `package.json`, `tsconfig.json`, `.gitignore`, `.env.example`
 - Create: `src/config/env.ts`
 - Test: `tests/config/env.test.ts`
 
