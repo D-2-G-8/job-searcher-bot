@@ -1,0 +1,171 @@
+# The owner's ATS keyword inventory — hand-maintained (spec D-9).
+#
+# This is what her resume is claimed to contain. A posting's required keywords
+# are matched against this list; the percentage covered is the score, and what
+# is NOT covered is the report she acts on.
+#
+# Edit this file directly. Do not let a model rewrite it: if a model decides
+# what her skills are, she cannot see or correct what her own filter score is
+# built from.
+#
+# Clusters exist so a report can say "the whole reliability cluster is missing"
+# instead of listing eight keywords. They carry no weight — every keyword counts
+# the same.
+
+clusters:
+  - name: distributed-pipeline
+    keywords:
+      - workflow orchestration
+      - distributed systems
+      - event-driven
+      - race conditions
+      - Node.js
+      - Kafka
+      - PostgreSQL
+      - production
+      - failure rate
+
+  - name: reliability
+    keywords:
+      - durable workflows
+      - retries
+      - idempotency
+      - validation
+      - monitoring
+      - alerting
+      - human-in-the-loop
+      - reliability
+
+  - name: data-lifecycle
+    keywords:
+      - incident response
+      - data lifecycle
+      - retention policy
+      - cold storage
+      - S3
+      - ownership
+
+  - name: ai-assisted-development
+    keywords:
+      - AI-assisted development
+      - AI coding assistants
+      - Claude Code
+      - code review
+
+  - name: llm-tooling
+    keywords:
+      - AI-powered
+      - LLM
+      - Claude API
+      - LLM judge
+      - retrieval
+      - grounding
+      - developer tooling
+
+  - name: full-stack
+    keywords:
+      - full-stack
+      - React
+      - TypeScript
+      - BFF
+      - legacy modernization
+      - product redesign
+
+  - name: scalability
+    keywords:
+      - horizontal scaling
+      - scalability
+      - stateless workers
+      - Kafka partitioning
+      - parallel processing
+
+  - name: engineering-practice
+    keywords:
+      - automated testing
+      - engineering standards
+      - ADR
+      - mentoring
+      - code quality
+      - delivery
+
+  - name: product-leadership
+    keywords:
+      - 0-to-1
+      - tech lead
+      - user-facing product
+      - end-to-end ownership
+      - architecture
+
+  - name: frontend-architecture
+    keywords:
+      - microfrontends
+      - Module Federation
+      - frontend architecture
+      - component architecture
+      - reusable patterns
+
+  - name: ai-agents
+    keywords:
+      - AI agents
+      - agentic workflows
+      - RAG
+      - vector database
+      - PGVector
+      - evals
+      - guardrails
+
+# Spelling and phrasing variants that mean the same keyword. Matching is
+# case-insensitive and punctuation-insensitive before these are consulted, so
+# only genuinely different wordings belong here — not "Node.JS" vs "node.js".
+#
+# Every alias resolves to a keyword that appears above. An alias pointing at a
+# keyword not in the inventory is a configuration error and must fail loudly:
+# it would silently credit coverage the resume does not have.
+aliases:
+  nodejs: Node.js
+  node: Node.js
+  postgres: PostgreSQL
+  psql: PostgreSQL
+  large language models: LLM
+  large language model: LLM
+  llms: LLM
+  fullstack: full-stack
+  full stack: full-stack
+  event driven: event-driven
+  event-driven architecture: event-driven
+  eda: event-driven
+  human in the loop: human-in-the-loop
+  hitl: human-in-the-loop
+  zero to one: 0-to-1
+  0 to 1: 0-to-1
+  technical lead: tech lead
+  team lead: tech lead
+  retrieval augmented generation: RAG
+  retrieval-augmented generation: RAG
+  vector databases: vector database
+  vector store: vector database
+  pgvector: PGVector
+  evaluations: evals
+  evaluation frameworks: evals
+  micro-frontends: microfrontends
+  micro frontends: microfrontends
+  module federation: Module Federation
+  architecture decision records: ADR
+  architecture decision record: ADR
+  adrs: ADR
+  typescript: TypeScript
+  ts: TypeScript
+  react.js: React
+  reactjs: React
+  amazon s3: S3
+  observability: monitoring
+  on-call: incident response
+  oncall: incident response
+  incident management: incident response
+  idempotent: idempotency
+  horizontally scalable: horizontal scaling
+  horizontal scalability: horizontal scaling
+  test automation: automated testing
+# Deliberately NOT aliased: "CI/CD" -> "automated testing". They are different
+# things, and the alias would credit coverage the resume does not claim — the
+# exact failure this file's own rule forbids.
