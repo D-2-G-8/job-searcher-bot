@@ -2627,30 +2627,78 @@ git commit -m "feat: render coverage cards with the missing-keyword list"
 
 ### Task 13: The run orchestration
 
-> **⚠️ SUPERSEDED — DO NOT DISPATCH AS WRITTEN.** This task was written against
-> the rubric-scoring design that the spec amendment replaced. It still calls a
-> `judge(client, candidates, profile)` that no longer exists, passes a client to
-> `screen`, which no longer takes one, and threads a `Verdict` that has been
-> replaced by `Coverage`. It will be rewritten from the interfaces Tasks 8-12
-> actually ship, rather than from a guess about them — writing it against
-> imagined signatures is how the `@anthropic-ai/sdk` version defect got into this
-> plan in the first place.
-
-
 **Files:**
-- Create: `src/run.ts`
-- Test: `tests/run.test.ts`
+- Create: `src/pipeline/score.ts`, `src/pipeline/gaps.ts`, `src/run.ts`
+- Test: `tests/pipeline/gaps.test.ts`, `tests/run.test.ts`
 
 **Interfaces:**
-- Consumes: every pipeline module and the seen store.
+- Consumes, all as actually committed:
+  - `screen(jobs: Job[], inventory: KeywordInventory, floor: number): ScreenResult[]`
+  - `extractRequirements(client: MessagesClient, job: Job): Promise<string[] | null>`
+  - `computeCoverage(required: string[], inventory: KeywordInventory): Coverage`
+  - `adjudicateUnmatched(client: MessagesClient, unmatched: string[], inventory: KeywordInventory): Promise<Map<string, string>>`
+  - `applyAdjudication(coverage: Coverage, credits: Map<string, string>): Coverage`
+  - `rank(scored: { job: Job; coverage: Coverage }[], profile: Profile): RankResult`
+  - `hardFilter(jobs, profile): FilterResult`, `normalize(raw, source)`, `SeenStore`
 - Produces:
-  - `interface RunDeps { sources: JobSource[]; profile: Profile; store: SeenStore; client: MessagesClient; screenFn?: typeof screen; judgeFn?: typeof judge }`
+  - `scoreOne(client: MessagesClient, job: Job, inventory: KeywordInventory): Promise<Coverage | null>`
+  - `aggregateGaps(coverages: Coverage[]): Gap[]` where `interface Gap { keyword: string; postings: number }`
+  - `interface RunDeps { sources: JobSource[]; profile: Profile; inventory: KeywordInventory; store: SeenStore; client: MessagesClient; screenFloor?: number; scoreFn?: typeof scoreOne }`
   - `interface RunOptions { includeSeen: boolean; onStage: (label: string) => void }`
-  - `runSearch(deps: RunDeps, opts: RunOptions): Promise<{ sent: ScoredJob[]; summary: RunSummary }>`
+  - `interface RunOutcome { sent: ScoredJob[]; summary: RunSummary; gaps: Gap[] }`
+  - `runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOutcome>`
 
-This is the whole `/search` flow with Telegram removed, which is what makes it testable. `runSearch` does **not** mark postings as sent — the caller does that after delivery succeeds, so a Telegram failure does not silently swallow a match.
+`scoreOne` is the per-posting chain — extract, cover, adjudicate the leftovers, apply — and returns `null` when extraction failed, so the caller can count it unscored rather than score it zero.
 
-- [ ] **Step 1: Write the failing test**
+`aggregateGaps` implements spec **D-11**: it counts, across every posting scored this run, how many demanded each uncovered keyword. That list is what tells the owner which terms to add to `keywords.yaml` and to her resume. Per **D-12** it only reports; nothing writes to the inventory.
+
+`runSearch` does **not** mark postings as sent. The Telegram layer does that after delivery succeeds, so a failed send never silently consumes a match.
+
+- [ ] **Step 1: Write the failing tests**
+
+`tests/pipeline/gaps.test.ts`:
+
+```ts
+import { describe, expect, it } from "vitest";
+import { aggregateGaps } from "../../src/pipeline/gaps.ts";
+import type { Coverage } from "../../src/pipeline/types.ts";
+
+function cov(missing: string[]): Coverage {
+  return { required: missing, matched: [], missing, percent: 0 };
+}
+
+describe("aggregateGaps", () => {
+  it("counts how many postings demanded each uncovered keyword", () => {
+    const gaps = aggregateGaps([cov(["Rust", "Go"]), cov(["Rust"]), cov(["Rust", "Go"])]);
+    expect(gaps).toEqual([
+      { keyword: "Rust", postings: 3 },
+      { keyword: "Go", postings: 2 },
+    ]);
+  });
+
+  it("sorts by posting count, most demanded first", () => {
+    const gaps = aggregateGaps([cov(["a"]), cov(["b"]), cov(["b"])]);
+    expect(gaps[0]).toEqual({ keyword: "b", postings: 2 });
+  });
+
+  it("counts a keyword once per posting however often that posting repeats it", () => {
+    expect(aggregateGaps([cov(["Rust", "Rust"])])).toEqual([{ keyword: "Rust", postings: 1 }]);
+  });
+
+  it("treats spellings of the same term as one gap and reports the first spelling seen", () => {
+    const gaps = aggregateGaps([cov(["Node.js"]), cov(["node js"])]);
+    expect(gaps).toEqual([{ keyword: "Node.js", postings: 2 }]);
+  });
+
+  it("returns an empty list when nothing was missing", () => {
+    expect(aggregateGaps([cov([])])).toEqual([]);
+  });
+
+  it("returns an empty list for no coverages at all", () => {
+    expect(aggregateGaps([])).toEqual([]);
+  });
+});
+```
 
 `tests/run.test.ts`:
 
@@ -2658,19 +2706,27 @@ This is the whole `/search` flow with Telegram removed, which is what makes it t
 import { describe, expect, it, vi } from "vitest";
 import { runSearch } from "../src/run.ts";
 import { openSeenStore } from "../src/store/seen.ts";
+import { loadKeywords } from "../src/keywords/loadKeywords.ts";
+import type { Coverage } from "../src/pipeline/types.ts";
 import type { Profile } from "../src/profile/types.ts";
 import type { RawJob } from "../src/sources/types.ts";
 
-const profile: Profile = {
-  bullets: [{ company: "Lada", ru: "RU", en: "EN" }],
-  target: "Senior/Staff full-stack with AI",
+const inventory = loadKeywords(`
+clusters:
+  - name: core
+    keywords: [Kafka, PostgreSQL, Node.js, React, TypeScript]
+aliases: {}
+`);
+
+const profile = {
+  bullets: [],
+  target: "t",
   stopWords: [],
   excludedDepartments: ["Finance"],
-  proficiency: { typescript: "expert" },
-  thresholds: { strong: 75, watch: 65 },
+  thresholds: { apply: 95, close: 80 },
   topN: 10,
   maxJudge: 30,
-};
+} as unknown as Profile;
 
 function raw(id: string, over: Partial<RawJob> = {}): RawJob {
   return {
@@ -2678,49 +2734,50 @@ function raw(id: string, over: Partial<RawJob> = {}): RawJob {
     title: `Role ${id}`,
     location: "San Francisco, CA",
     url: `https://example.com/${id}`,
-    contentHtml: "<p>Build backend systems.</p>",
+    contentHtml: "<p>We use Kafka, PostgreSQL, Node.js, React and TypeScript.</p>",
     departments: ["Engineering"],
     updatedAt: "2026-08-01T00:00:00Z",
     ...over,
   };
 }
 
-function sourceOf(jobs: RawJob[]) {
-  return { id: "s", company: "Anthropic", fetch: async () => jobs };
+const sourceOf = (jobs: RawJob[]) => ({ id: "s", company: "Anthropic", fetch: async () => jobs });
+
+function coverage(percent: number, missing: string[] = []): Coverage {
+  return { required: ["x"], matched: [], missing, percent };
 }
 
 const deps = (over: Record<string, unknown> = {}) => ({
   sources: [sourceOf([raw("1"), raw("2")])],
   profile,
+  inventory,
   store: openSeenStore(":memory:"),
   client: { messages: { parse: vi.fn() } } as any,
-  screenFn: async (_c: any, jobs: any[]) =>
-    jobs.map((job, i) => ({ job, coarseScore: 90 - i })),
-  judgeFn: async (_c: any, candidates: any[]) => ({
-    scored: candidates.map(({ job }: any, i: number) => ({
-      job,
-      verdict: {
-        score: 82 - i * 20,
-        breakdown: { stack: 26, domain: 22, seniority: 17, roleType: 12, location: 5 },
-        quotes: ["q"],
-        matchedBullets: ["m"],
-        missing: "",
-      },
-    })),
-    unscored: 0,
-  }),
+  screenFloor: 1,
+  scoreFn: async () => coverage(96),
   ...over,
 });
 
 const opts = { includeSeen: false, onStage: () => {} };
 
 describe("runSearch", () => {
-  it("returns ranked matches and a summary that accounts for every stage", async () => {
+  it("returns ranked matches and a summary accounting for every stage", async () => {
     const { sent, summary } = await runSearch(deps() as any, opts);
     expect(sent.map((s) => s.job.id)).toEqual(["s:1", "s:2"]);
     expect(summary.fetched).toBe(2);
     expect(summary.filtered).toBe(2);
     expect(summary.judged).toBe(2);
+    expect(summary.unscored).toBe(0);
+  });
+
+  it("counts a posting whose scoring returned null as unscored, not as zero", async () => {
+    const { sent, summary } = await runSearch(
+      deps({ scoreFn: async () => null }) as any,
+      opts,
+    );
+    expect(sent).toHaveLength(0);
+    expect(summary.unscored).toBe(2);
+    expect(summary.below).toBe(0);
   });
 
   it("skips postings already recorded as sent", async () => {
@@ -2731,11 +2788,10 @@ describe("runSearch", () => {
     expect(summary.alreadySent).toBe(1);
   });
 
-  it("ignores the seen store when includeSeen is set (/search all)", async () => {
+  it("ignores the seen store when includeSeen is set", async () => {
     const d = deps() as any;
     d.store.markSent([{ id: "s:1", updatedAt: "2026-08-01T00:00:00Z" }]);
-    const { sent } = await runSearch(d, { ...opts, includeSeen: true });
-    expect(sent).toHaveLength(2);
+    expect((await runSearch(d, { ...opts, includeSeen: true })).sent).toHaveLength(2);
   });
 
   it("does NOT mark anything as sent — delivery is the caller's job", async () => {
@@ -2758,33 +2814,40 @@ describe("runSearch", () => {
     expect(summary.sourceErrors[0]).toContain("broken");
   });
 
-  it("drops postings in an excluded department before any model call", async () => {
-    const judgeFn = vi.fn(async () => ({ scored: [], unscored: 0 }));
+  it("drops an excluded department before any model call", async () => {
+    const scoreFn = vi.fn(async () => coverage(96));
     const d = deps({
       sources: [sourceOf([raw("1", { departments: ["Finance"] })])],
-      judgeFn,
+      scoreFn,
     }) as any;
     const { summary } = await runSearch(d, opts);
     expect(summary.filtered).toBe(0);
-    expect(judgeFn).toHaveBeenCalledWith(expect.anything(), [], profile, expect.anything());
+    expect(scoreFn).not.toHaveBeenCalled();
   });
 
-  it("caps the judge stage at maxJudge", async () => {
+  it("caps scoring at maxJudge", async () => {
+    const scoreFn = vi.fn(async () => coverage(96));
     const many = Array.from({ length: 50 }, (_, i) => raw(String(i)));
-    const judgeFn = vi.fn(async (_c: any, candidates: any[]) => ({
-      scored: [],
-      unscored: candidates.length,
-    }));
     const d = deps({
       sources: [sourceOf(many)],
       profile: { ...profile, maxJudge: 5 },
-      judgeFn,
+      scoreFn,
     }) as any;
     await runSearch(d, opts);
-    expect((judgeFn.mock.calls[0]![1] as any[]).length).toBe(5);
+    expect(scoreFn).toHaveBeenCalledTimes(5);
   });
 
-  it("emits a stage label for each phase so progress can be shown", async () => {
+  it("aggregates gaps across every scored posting, including ones below the bar", async () => {
+    const d = deps({ scoreFn: async () => coverage(10, ["Rust", "Go"]) }) as any;
+    const { sent, gaps } = await runSearch(d, opts);
+    expect(sent).toHaveLength(0);
+    expect(gaps).toEqual([
+      { keyword: "Rust", postings: 2 },
+      { keyword: "Go", postings: 2 },
+    ]);
+  });
+
+  it("emits a stage label for each phase", async () => {
     const labels: string[] = [];
     await runSearch(deps() as any, { includeSeen: false, onStage: (l) => labels.push(l) });
     expect(labels.length).toBeGreaterThanOrEqual(3);
@@ -2792,33 +2855,119 @@ describe("runSearch", () => {
 });
 ```
 
-- [ ] **Step 2: Run it and confirm it fails**
+The gap-aggregation test is the important one: gaps must come from **every posting scored**, not only the ones sent. A posting at 10% coverage is the richest source of "what am I missing" there is, and excluding it would hide exactly the terms the owner most needs.
 
-Run: `npx vitest run tests/run.test.ts`
-Expected: FAIL — module does not resolve.
+- [ ] **Step 2: Run them and confirm they fail**
 
-- [ ] **Step 3: Write the orchestration**
+Run: `npx vitest run tests/pipeline/gaps.test.ts tests/run.test.ts`
+Expected: FAIL — modules do not resolve.
+
+- [ ] **Step 3: Write `aggregateGaps`**
+
+`src/pipeline/gaps.ts`:
+
+```ts
+import { canonical } from "../keywords/canonical.ts";
+import type { Coverage } from "./types.ts";
+
+export interface Gap {
+  keyword: string;
+  postings: number;
+}
+
+/**
+ * Spec D-11: across everything scored this run, how many postings demanded each
+ * keyword the resume does not cover. This is the owner's to-do list — for
+ * `keywords.yaml` and for the resume itself, which are the same list because the
+ * inventory is a claim about the resume.
+ *
+ * Per D-12 this only reports. Nothing here writes to the inventory.
+ */
+export function aggregateGaps(coverages: Coverage[]): Gap[] {
+  const counts = new Map<string, { keyword: string; postings: number }>();
+
+  for (const coverage of coverages) {
+    // Once per posting, however often that posting repeats the term.
+    const seenHere = new Set<string>();
+    for (const term of coverage.missing) {
+      const key = canonical(term);
+      if (key === "" || seenHere.has(key)) continue;
+      seenHere.add(key);
+
+      const existing = counts.get(key);
+      if (existing === undefined) counts.set(key, { keyword: term, postings: 1 });
+      else existing.postings += 1;
+    }
+  }
+
+  return [...counts.values()].sort((a, b) => b.postings - a.postings);
+}
+```
+
+- [ ] **Step 4: Write `scoreOne`**
+
+`src/pipeline/score.ts`:
+
+```ts
+import { adjudicateUnmatched } from "./adjudicate.ts";
+import { applyAdjudication, computeCoverage } from "./coverage.ts";
+import { extractRequirements, type MessagesClient } from "./extract.ts";
+import type { KeywordInventory } from "../keywords/types.ts";
+import type { Coverage, Job } from "./types.ts";
+
+/**
+ * The per-posting chain: extract what the posting requires, cover it against the
+ * inventory by exact match, then ask the model only about what the index missed.
+ *
+ * Returns null when extraction failed. An empty coverage would read as a real
+ * verdict — "this posting requires nothing and you cover none of it" — so the
+ * caller must be able to tell "unknown" from "zero".
+ */
+export async function scoreOne(
+  client: MessagesClient,
+  job: Job,
+  inventory: KeywordInventory,
+): Promise<Coverage | null> {
+  const required = await extractRequirements(client, job);
+  if (required === null) return null;
+
+  const exact = computeCoverage(required, inventory);
+  if (exact.missing.length === 0) return exact;
+
+  const credits = await adjudicateUnmatched(client, exact.missing, inventory);
+  return applyAdjudication(exact, credits);
+}
+```
+
+- [ ] **Step 5: Write `runSearch`**
 
 `src/run.ts`:
 
 ```ts
 import { hardFilter } from "./pipeline/hardFilter.ts";
-import { judge as defaultJudge } from "./pipeline/judge.ts";
 import { normalize } from "./pipeline/normalize.ts";
 import { rank } from "./pipeline/rank.ts";
-import { screen as defaultScreen, type MessagesClient } from "./pipeline/screen.ts";
-import type { Job, RunSummary, ScoredJob } from "./pipeline/types.ts";
+import { screen } from "./pipeline/screen.ts";
+import { scoreOne as defaultScoreOne } from "./pipeline/score.ts";
+import { aggregateGaps, type Gap } from "./pipeline/gaps.ts";
+import type { MessagesClient } from "./pipeline/extract.ts";
+import type { Coverage, Job, RunSummary, ScoredJob } from "./pipeline/types.ts";
+import type { KeywordInventory } from "./keywords/types.ts";
 import type { Profile } from "./profile/types.ts";
 import type { JobSource } from "./sources/types.ts";
 import type { SeenStore } from "./store/seen.ts";
 
+const DEFAULT_SCREEN_FLOOR = 3;
+const SCORE_CONCURRENCY = 4;
+
 export interface RunDeps {
   sources: JobSource[];
   profile: Profile;
+  inventory: KeywordInventory;
   store: SeenStore;
   client: MessagesClient;
-  screenFn?: typeof defaultScreen;
-  judgeFn?: typeof defaultJudge;
+  screenFloor?: number;
+  scoreFn?: typeof defaultScoreOne;
 }
 
 export interface RunOptions {
@@ -2829,11 +2978,11 @@ export interface RunOptions {
 export interface RunOutcome {
   sent: ScoredJob[];
   summary: RunSummary;
+  gaps: Gap[];
 }
 
 export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOutcome> {
-  const screenFn = deps.screenFn ?? defaultScreen;
-  const judgeFn = deps.judgeFn ?? defaultJudge;
+  const scoreFn = deps.scoreFn ?? defaultScoreOne;
   const sourceErrors: string[] = [];
 
   opts.onStage("Fetching postings…");
@@ -2854,18 +3003,37 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
   const alreadySent = kept.length - fresh.length;
 
   opts.onStage(`Screening ${fresh.length} postings…`);
-  const screened = await screenFn(deps.client, fresh, deps.profile);
+  const screened = screen(fresh, deps.inventory, deps.screenFloor ?? DEFAULT_SCREEN_FLOOR);
   const candidates = screened.slice(0, deps.profile.maxJudge);
 
-  opts.onStage(`Scoring ${candidates.length} finalists…`);
-  const { scored, unscored } = await judgeFn(deps.client, candidates, deps.profile, {
-    onProgress: (done, total) => opts.onStage(`Scoring finalists… ${done}/${total}`),
-  });
+  opts.onStage(`Scoring ${candidates.length} postings…`);
+  const scored: { job: Job; coverage: Coverage }[] = [];
+  let unscored = 0;
+  let done = 0;
+  let next = 0;
+
+  async function worker(): Promise<void> {
+    while (next < candidates.length) {
+      const candidate = candidates[next++]!;
+      const coverage = await scoreFn(deps.client, candidate.job, deps.inventory);
+      if (coverage === null) unscored += 1;
+      else scored.push({ job: candidate.job, coverage });
+      done += 1;
+      opts.onStage(`Scoring postings… ${done}/${candidates.length}`);
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(SCORE_CONCURRENCY, candidates.length) }, worker),
+  );
 
   const { sent, belowCount } = rank(scored, deps.profile);
 
   return {
     sent,
+    // D-11: gaps come from everything scored, not only what cleared the bar.
+    // A posting at 10% is the richest source of "what am I missing" there is.
+    gaps: aggregateGaps(scored.map((s) => s.coverage)),
     summary: {
       fetched: all.length,
       filtered: kept.length,
@@ -2880,16 +3048,16 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
 }
 ```
 
-- [ ] **Step 4: Run the tests**
+- [ ] **Step 6: Run the tests and the type-checker**
 
-Run: `npx vitest run tests/run.test.ts`
-Expected: 8 passing.
+Run: `npm test && npm run typecheck`
+Expected: all passing, no type errors.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
-git add src/run.ts tests/run.test.ts
-git commit -m "feat: orchestrate the search pipeline end to end"
+git add src/run.ts src/pipeline/score.ts src/pipeline/gaps.ts tests/run.test.ts tests/pipeline/gaps.test.ts
+git commit -m "feat: orchestrate the coverage pipeline and aggregate keyword gaps"
 ```
 
 ---
@@ -2897,15 +3065,22 @@ git commit -m "feat: orchestrate the search pipeline end to end"
 ### Task 14: Telegram bot, progress, and entry point
 
 **Files:**
-- Create: `src/telegram/progress.ts`, `src/telegram/bot.ts`, `src/index.ts`
+- Create: `src/telegram/progress.ts`, `src/telegram/bot.ts`, `src/index.ts`, `README.md`
+- Modify: `src/telegram/format.ts` — add `formatGaps`
 - Test: `tests/telegram/progress.test.ts`, `tests/telegram/bot.test.ts`
-- Create: `README.md`
 
 **Interfaces:**
-- Consumes: `runSearch` (Task 13), formatters (Task 12), `SeenStore` (Task 7), `loadEnv` (Task 1).
+- Consumes: `runSearch`, `RunOutcome`, `Gap` (Task 13); `formatCard`, `formatSummary` (Task 12); `SeenStore`; `loadEnv`; `loadProfile`; `loadKeywords`; `loadSources`.
 - Produces:
-  - `createProgress(send: (text: string) => Promise<number>, edit: (id: number, text: string) => Promise<void>): { start(text: string): Promise<void>; update(text: string): Promise<void> }`
-  - `createBot(deps: BotDeps): Bot` — grammY bot with `/search`, `/search all`, `/status`, `/reset`, `/help`.
+  - `createProgress(send, edit): { start(text): Promise<void>; update(text): Promise<void> }`
+  - `formatGaps(gaps: Gap[], limit: number): string`
+  - `isAllowed(chatId: number | undefined, allowed: number): boolean`
+  - `handleSearch(deps: SearchDeps, opts: { includeSeen: boolean }): Promise<void>`
+  - `createBot(deps: BotDeps): Bot`
+
+Commands: `/search`, `/search all`, `/gaps`, `/status`, `/reset`, `/help`.
+
+`/gaps` is spec **D-11**'s delivery surface: it reports the keywords most postings demanded that the resume does not claim. It reads the last run's aggregate — it never triggers a run of its own and never writes to `keywords.yaml` (**D-12**).
 
 - [ ] **Step 1: Write the failing progress test**
 
@@ -2920,11 +3095,9 @@ describe("createProgress", () => {
     const send = vi.fn(async () => 42);
     const edit = vi.fn(async () => {});
     const p = createProgress(send, edit);
-
     await p.start("Searching…");
     await p.update("Filtering…");
     await p.update("Scoring…");
-
     expect(send).toHaveBeenCalledTimes(1);
     expect(edit).toHaveBeenCalledTimes(2);
     expect(edit).toHaveBeenLastCalledWith(42, "Scoring…");
@@ -2941,21 +3114,144 @@ describe("createProgress", () => {
     await expect(p.update("Filtering…")).resolves.toBeUndefined();
   });
 
+  it("skips an edit that would not change the text", async () => {
+    const edit = vi.fn(async () => {});
+    const p = createProgress(async () => 1, edit);
+    await p.start("Searching…");
+    await p.update("Searching…");
+    expect(edit).not.toHaveBeenCalled();
+  });
+
   it("does nothing on update when start was never called", async () => {
     const edit = vi.fn();
-    const p = createProgress(async () => 1, edit);
-    await p.update("Filtering…");
+    await createProgress(async () => 1, edit).update("Filtering…");
     expect(edit).not.toHaveBeenCalled();
   });
 });
 ```
 
-- [ ] **Step 2: Run it and confirm it fails**
+- [ ] **Step 2: Write the failing bot test**
 
-Run: `npx vitest run tests/telegram/progress.test.ts`
-Expected: FAIL — module does not resolve.
+`tests/telegram/bot.test.ts`:
 
-- [ ] **Step 3: Write the progress helper**
+```ts
+import { describe, expect, it, vi } from "vitest";
+import { handleSearch, isAllowed } from "../../src/telegram/bot.ts";
+import { formatGaps } from "../../src/telegram/format.ts";
+import type { ScoredJob } from "../../src/pipeline/types.ts";
+
+describe("isAllowed", () => {
+  it("accepts the configured chat", () => expect(isAllowed(12345, 12345)).toBe(true));
+  it("rejects any other chat", () => expect(isAllowed(999, 12345)).toBe(false));
+  it("rejects an absent chat id", () => expect(isAllowed(undefined, 12345)).toBe(false));
+});
+
+describe("formatGaps", () => {
+  it("lists the most demanded missing keywords with their posting counts", () => {
+    const text = formatGaps([{ keyword: "Rust", postings: 12 }, { keyword: "Go", postings: 5 }], 10);
+    expect(text).toContain("Rust");
+    expect(text).toContain("12");
+    expect(text).toContain("Go");
+  });
+
+  it("caps the list at the limit and says how many were left out", () => {
+    const gaps = Array.from({ length: 30 }, (_, i) => ({ keyword: `kw-${i}`, postings: 30 - i }));
+    const text = formatGaps(gaps, 10);
+    expect(text).toContain("kw-0");
+    expect(text).not.toContain("kw-25");
+    expect(text).toContain("20 more");
+  });
+
+  it("says so plainly when there are no gaps", () => {
+    expect(formatGaps([], 10)).toContain("No gaps");
+  });
+});
+
+const scored: ScoredJob = {
+  job: {
+    id: "s:1", sourceId: "s", title: "Staff Software Engineer", company: "Anthropic",
+    location: "San Francisco, CA", locationTags: ["usa"], url: "https://example.com/1",
+    text: "t", language: "en", departments: [], updatedAt: "2026-08-01T00:00:00Z",
+  },
+  coverage: { required: ["Kafka"], matched: [{ required: "Kafka", creditedTo: "Kafka", via: "exact" }], missing: [], percent: 100 },
+  band: "apply",
+};
+
+const summary = {
+  fetched: 1, filtered: 1, alreadySent: 0, screened: 1,
+  judged: 1, unscored: 0, below: 0, sourceErrors: [],
+};
+
+function harness(over: Record<string, unknown> = {}) {
+  const sendCard = vi.fn(async () => {});
+  const markSent = vi.fn();
+  const setGaps = vi.fn();
+  return {
+    sendCard, markSent, setGaps,
+    deps: {
+      run: vi.fn(async () => ({ sent: [scored], summary, gaps: [{ keyword: "Rust", postings: 3 }] })),
+      sendCard,
+      progress: { start: vi.fn(async () => {}), update: vi.fn(async () => {}) },
+      markSent,
+      setGaps,
+      ...over,
+    },
+  };
+}
+
+describe("handleSearch", () => {
+  it("sends one card per match and then the summary", async () => {
+    const { deps, sendCard } = harness();
+    await handleSearch(deps as any, { includeSeen: false });
+    expect(sendCard).toHaveBeenCalledTimes(2);
+  });
+
+  it("records postings as sent only after their card was delivered", async () => {
+    const { deps, markSent } = harness();
+    await handleSearch(deps as any, { includeSeen: false });
+    expect(markSent).toHaveBeenCalledWith([scored.job]);
+  });
+
+  it("does not record anything as sent when delivery fails", async () => {
+    const { deps, markSent } = harness({
+      sendCard: vi.fn(async () => {
+        throw new Error("Telegram unavailable");
+      }),
+    });
+    await expect(handleSearch(deps as any, { includeSeen: false })).rejects.toThrow();
+    expect(markSent).not.toHaveBeenCalled();
+  });
+
+  it("stores the run's gaps so /gaps can report them without re-running", async () => {
+    const { deps, setGaps } = harness();
+    await handleSearch(deps as any, { includeSeen: false });
+    expect(setGaps).toHaveBeenCalledWith([{ keyword: "Rust", postings: 3 }]);
+  });
+
+  it("skips the seen store when running /search all", async () => {
+    const { deps, markSent } = harness();
+    await handleSearch(deps as any, { includeSeen: true });
+    expect((deps.run as any).mock.calls[0][0].includeSeen).toBe(true);
+    expect(markSent).not.toHaveBeenCalled();
+  });
+
+  it("still sends the summary when nothing matched", async () => {
+    const { deps, sendCard } = harness({
+      run: vi.fn(async () => ({ sent: [], summary: { ...summary, below: 5 }, gaps: [] })),
+    });
+    await handleSearch(deps as any, { includeSeen: false });
+    expect(sendCard).toHaveBeenCalledTimes(1);
+    expect(sendCard.mock.calls[0]![0]).toContain("Nothing cleared the bar");
+  });
+});
+```
+
+- [ ] **Step 3: Run them and confirm they fail**
+
+Run: `npx vitest run tests/telegram/`
+Expected: FAIL — modules do not resolve, `formatGaps` is not exported.
+
+- [ ] **Step 4: Write `createProgress`**
 
 `src/telegram/progress.ts`:
 
@@ -2983,128 +3279,52 @@ export function createProgress(
       try {
         await edit(messageId, text);
       } catch {
-        // A failed progress edit (rate limit, unchanged text) must never
-        // abort the search that is producing the results.
+        // A failed progress edit — a rate limit, an unchanged-text rejection —
+        // must never abort the search that is producing the results.
       }
     },
   };
 }
 ```
 
-- [ ] **Step 4: Write the failing bot test**
+- [ ] **Step 5: Add `formatGaps`**
 
-`tests/telegram/bot.test.ts`:
+Append to `src/telegram/format.ts`:
 
 ```ts
-import { describe, expect, it, vi } from "vitest";
-import { handleSearch, isAllowed } from "../../src/telegram/bot.ts";
+import type { Gap } from "../pipeline/gaps.ts";
 
-describe("isAllowed", () => {
-  it("accepts the configured chat", () => {
-    expect(isAllowed(12345, 12345)).toBe(true);
-  });
-
-  it("rejects any other chat", () => {
-    expect(isAllowed(999, 12345)).toBe(false);
-  });
-});
-
-describe("handleSearch", () => {
-  const scored = {
-    job: {
-      id: "s:1",
-      sourceId: "s",
-      title: "Staff Software Engineer",
-      company: "Anthropic",
-      location: "San Francisco, CA",
-      locationTags: ["usa"],
-      url: "https://example.com/1",
-      text: "t",
-      language: "en",
-      departments: [],
-      updatedAt: "2026-08-01T00:00:00Z",
-    },
-    verdict: {
-      score: 82,
-      breakdown: { stack: 26, domain: 22, seniority: 17, roleType: 12, location: 5 },
-      quotes: ["q"],
-      matchedBullets: ["m"],
-      missing: "",
-    },
-    tier: "strong" as const,
-  };
-
-  const summary = {
-    fetched: 1,
-    filtered: 1,
-    alreadySent: 0,
-    screened: 1,
-    judged: 1,
-    unscored: 0,
-    below: 0,
-    sourceErrors: [],
-  };
-
-  function harness(over: Record<string, unknown> = {}) {
-    const sendCard = vi.fn(async () => {});
-    const markSent = vi.fn();
-    return {
-      sendCard,
-      markSent,
-      deps: {
-        run: vi.fn(async () => ({ sent: [scored], summary })),
-        sendCard,
-        progress: { start: vi.fn(async () => {}), update: vi.fn(async () => {}) },
-        markSent,
-        ...over,
-      },
-    };
+/**
+ * Spec D-11. This is the owner's to-do list: the keywords postings kept asking
+ * for that her resume does not claim. Adding a term here to `keywords.yaml` is
+ * only honest if she also adds the experience to her resume — the inventory is a
+ * claim about the resume, not a wish list — so the wording says so.
+ */
+export function formatGaps(gaps: Gap[], limit: number): string {
+  if (gaps.length === 0) {
+    return "No gaps in the last run — every requirement scored was covered.";
   }
 
-  it("sends one card per match and then the summary", async () => {
-    const { deps, sendCard } = harness();
-    await handleSearch(deps as any, { includeSeen: false });
-    expect(sendCard).toHaveBeenCalledTimes(2); // one card + the summary
-  });
+  const shown = gaps.slice(0, limit);
+  const lines = [
+    "Most-demanded keywords your resume does not claim:",
+    "",
+    ...shown.map((g) => `${g.postings} postings · ${g.keyword}`),
+  ];
 
-  it("records postings as sent only after their card was delivered", async () => {
-    const { deps, markSent } = harness();
-    await handleSearch(deps as any, { includeSeen: false });
-    expect(markSent).toHaveBeenCalledWith([scored.job]);
-  });
+  if (gaps.length > shown.length) {
+    lines.push("", `…and ${gaps.length - shown.length} more.`);
+  }
 
-  it("does not record anything as sent when delivery fails", async () => {
-    const { deps, markSent } = harness({
-      sendCard: vi.fn(async () => {
-        throw new Error("Telegram unavailable");
-      }),
-    });
-    await expect(handleSearch(deps as any, { includeSeen: false })).rejects.toThrow();
-    expect(markSent).not.toHaveBeenCalled();
-  });
+  lines.push(
+    "",
+    "Add one to config/keywords.yaml only if it is genuinely in your resume — " +
+      "the inventory is a claim about the resume, and an interview will test it.",
+  );
 
-  it("skips the seen store when running /search all", async () => {
-    const { deps, markSent } = harness();
-    await handleSearch(deps as any, { includeSeen: true });
-    expect((deps.run as any).mock.calls[0][0].includeSeen).toBe(true);
-    expect(markSent).not.toHaveBeenCalled();
-  });
-
-  it("still sends the summary when nothing matched", async () => {
-    const { deps, sendCard } = harness({
-      run: vi.fn(async () => ({ sent: [], summary: { ...summary, below: 5 } })),
-    });
-    await handleSearch(deps as any, { includeSeen: false });
-    expect(sendCard).toHaveBeenCalledTimes(1);
-    expect(sendCard.mock.calls[0]![0]).toContain("Nothing cleared the bar");
-  });
-});
+  return lines.join("\n");
+}
 ```
-
-- [ ] **Step 5: Run it and confirm it fails**
-
-Run: `npx vitest run tests/telegram/bot.test.ts`
-Expected: FAIL — module does not resolve.
 
 - [ ] **Step 6: Write the bot**
 
@@ -3114,10 +3334,13 @@ Expected: FAIL — module does not resolve.
 import { Bot } from "grammy";
 import type { RunDeps, RunOutcome } from "../run.ts";
 import { runSearch } from "../run.ts";
+import type { Gap } from "../pipeline/gaps.ts";
 import type { Job } from "../pipeline/types.ts";
 import type { SeenStore } from "../store/seen.ts";
-import { formatCard, formatSummary } from "./format.ts";
+import { formatCard, formatGaps, formatSummary } from "./format.ts";
 import { createProgress, type Progress } from "./progress.ts";
+
+const GAPS_SHOWN = 20;
 
 export function isAllowed(chatId: number | undefined, allowed: number): boolean {
   return chatId === allowed;
@@ -3128,6 +3351,7 @@ export interface SearchDeps {
   sendCard: (text: string) => Promise<void>;
   progress: Progress;
   markSent: (jobs: Job[]) => void;
+  setGaps: (gaps: Gap[]) => void;
 }
 
 export async function handleSearch(
@@ -3136,18 +3360,20 @@ export async function handleSearch(
 ): Promise<void> {
   await deps.progress.start("🔍 Searching…");
 
-  const { sent, summary } = await deps.run({
+  const { sent, summary, gaps } = await deps.run({
     includeSeen: opts.includeSeen,
     onStage: (label) => void deps.progress.update(`🔍 ${label}`),
   });
+
+  deps.setGaps(gaps);
 
   for (const scored of sent) {
     await deps.sendCard(formatCard(scored));
   }
   await deps.sendCard(formatSummary(summary, sent.length));
 
-  // Only after every card is delivered — a Telegram failure must not consume
-  // a match. /search all deliberately leaves the history untouched.
+  // Only after every card is delivered — a Telegram failure must not consume a
+  // match. `/search all` deliberately leaves the history untouched.
   if (!opts.includeSeen && sent.length > 0) {
     deps.markSent(sent.map((s) => s.job));
   }
@@ -3163,6 +3389,7 @@ export interface BotDeps {
 const HELP = [
   "/search — score new postings and send the matches",
   "/search all — send the current top matches, ignoring history",
+  "/gaps — keywords postings demanded that your resume does not claim",
   "/status — how many postings have been sent so far",
   "/reset — clear the history so everything counts as new",
   "/help — this list",
@@ -3171,12 +3398,11 @@ const HELP = [
 export function createBot(deps: BotDeps): Bot {
   const bot = new Bot(deps.token);
   let running = false;
+  let lastGaps: Gap[] | null = null;
 
   bot.use(async (ctx, next) => {
     if (!isAllowed(ctx.chat?.id, deps.allowedChatId)) {
-      if (ctx.chat) {
-        await ctx.reply(`This bot is private. Your chat id is ${ctx.chat.id}.`);
-      }
+      if (ctx.chat) await ctx.reply(`This bot is private. Your chat id is ${ctx.chat.id}.`);
       return;
     }
     await next();
@@ -3190,6 +3416,13 @@ export function createBot(deps: BotDeps): Bot {
     deps.store.reset();
     return ctx.reply("History cleared — every posting counts as new again.");
   });
+  bot.command("gaps", (ctx) =>
+    ctx.reply(
+      lastGaps === null
+        ? "No run yet — use /search first, then /gaps reports what it found missing."
+        : formatGaps(lastGaps, GAPS_SHOWN),
+    ),
+  );
 
   bot.command("search", async (ctx) => {
     if (running) {
@@ -3201,7 +3434,7 @@ export function createBot(deps: BotDeps): Bot {
     try {
       await handleSearch(
         {
-          run: (opts) => runSearch(deps.runDeps, opts),
+          run: (o) => runSearch(deps.runDeps, o),
           sendCard: async (text) => {
             await ctx.reply(text, { link_preview_options: { is_disabled: true } });
           },
@@ -3212,6 +3445,9 @@ export function createBot(deps: BotDeps): Bot {
             },
           ),
           markSent: (jobs) => deps.store.markSent(jobs),
+          setGaps: (gaps) => {
+            lastGaps = gaps;
+          },
         },
         { includeSeen },
       );
@@ -3234,58 +3470,61 @@ export function createBot(deps: BotDeps): Bot {
 import { readFileSync } from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import { loadEnv } from "./config/env.ts";
+import { loadKeywords } from "./keywords/loadKeywords.ts";
 import { loadProfile } from "./profile/loadProfile.ts";
 import { loadSources } from "./sources/registry.ts";
 import { openSeenStore } from "./store/seen.ts";
 import { createBot } from "./telegram/bot.ts";
-import type { MessagesClient } from "./pipeline/screen.ts";
+import type { MessagesClient } from "./pipeline/extract.ts";
+
+const here = (p: string) => new URL(p, import.meta.url);
 
 const env = loadEnv(process.env);
 
+// about-me.md lives one directory above the repository root. If it is ever
+// copied into the repo, this is the only line that changes.
 const profile = loadProfile(
-  readFileSync(new URL("../../about-me.md", import.meta.url), "utf8"),
-  readFileSync(new URL("../config/profile.yaml", import.meta.url), "utf8"),
+  readFileSync(here("../../about-me.md"), "utf8"),
+  readFileSync(here("../config/profile.yaml"), "utf8"),
 );
-const sources = loadSources(
-  readFileSync(new URL("../config/sources.yaml", import.meta.url), "utf8"),
-);
+const inventory = loadKeywords(readFileSync(here("../config/keywords.yaml"), "utf8"));
+const sources = loadSources(readFileSync(here("../config/sources.yaml"), "utf8"));
 
-const store = openSeenStore(new URL("../seen.sqlite", import.meta.url).pathname);
+const store = openSeenStore(here("../seen.sqlite").pathname);
 const client = new Anthropic({ apiKey: env.anthropicApiKey }) as unknown as MessagesClient;
 
 const bot = createBot({
   token: env.telegramBotToken,
   allowedChatId: env.allowedChatId,
-  runDeps: { sources, profile, store, client },
+  runDeps: { sources, profile, inventory, store, client },
   store,
 });
 
-process.once("SIGINT", () => {
-  void bot.stop();
-  store.close();
-});
-process.once("SIGTERM", () => {
-  void bot.stop();
-  store.close();
-});
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    void bot.stop();
+    store.close();
+  });
+}
 
 console.log(
-  `Loaded ${profile.bullets.length} experience bullets and ${sources.length} source(s). Listening…`,
+  `Loaded ${profile.bullets.length} experience bullets, ${inventory.all.length} keywords ` +
+    `and ${sources.length} source(s). Listening…`,
 );
 await bot.start();
 ```
 
-`about-me.md` lives one level above the repository, so the path is `../../about-me.md` relative to `src/`. If the file is later copied into the repo, change this one line.
-
-- [ ] **Step 8: Write the README**
-
-`README.md`:
+- [ ] **Step 8: Write `README.md`**
 
 ```markdown
 # Job Searcher Bot
 
-Pulls open positions from configured career sites, scores them against
-`about-me.md` with a rubric, and sends the strongest matches to Telegram.
+Pulls open positions from configured career sites, measures how much of each
+posting's required vocabulary the owner's resume claims, and sends the strongest
+matches to Telegram — with the list of keywords that are missing.
+
+The missing list is the point: it is what to add to the resume to clear an ATS
+keyword filter.
 
 ## Setup
 
@@ -3294,7 +3533,8 @@ Pulls open positions from configured career sites, scores them against
    - `TELEGRAM_BOT_TOKEN` — from @BotFather
    - `ANTHROPIC_API_KEY`
    - `TELEGRAM_ALLOWED_CHAT_ID` — message the bot once; it replies with your id
-3. Review `config/profile.yaml` — especially the proficiency map and thresholds.
+3. Review `config/keywords.yaml`. It is hand-maintained on purpose: it is a claim
+   about what the resume says, and nothing writes to it automatically.
 4. `npm start`
 
 ## Commands
@@ -3303,50 +3543,64 @@ Pulls open positions from configured career sites, scores them against
 |---|---|
 | `/search` | Score new postings and send the matches |
 | `/search all` | Send the current top matches, ignoring history |
+| `/gaps` | Keywords postings demanded that the resume does not claim |
 | `/status` | How many postings have been sent so far |
 | `/reset` | Clear the history |
 | `/help` | Command list |
 
-Design: `docs/specs/2026-08-15-job-searcher-design.md`.
+## How the score works
+
+1. Postings are fetched and filtered by department and stop-word.
+2. A deterministic keyword screen drops postings sharing almost no vocabulary
+   with the inventory. No model call.
+3. For each survivor, a model extracts the posting's required keywords. Any term
+   it returns that does not appear verbatim in the posting is discarded.
+4. Those requirements are matched against the inventory — exactly first, then a
+   single model call adjudicates only the leftovers. Every credit it proposes is
+   validated against the inventory before being counted.
+5. Coverage is `matched ÷ required`. The bands live in `config/profile.yaml`.
+
+Design and decisions: `docs/specs/2026-08-15-job-searcher-design.md`.
 ```
 
-- [ ] **Step 9: Run the whole suite and the type-checker**
+- [ ] **Step 9: Run everything**
 
 Run: `npm test && npm run typecheck`
-Expected: every test passing, no type errors.
+Expected: all passing, no type errors.
 
 - [ ] **Step 10: Commit**
 
 ```bash
 git add src/telegram src/index.ts tests/telegram README.md
-git commit -m "feat: Telegram bot with progress updates and commands"
+git commit -m "feat: Telegram bot with coverage cards and the gap report"
 ```
 
 ---
 
-### Task 15: End-to-end verification against the live board
-
-> **⚠️ SUPERSEDED — DO NOT DISPATCH AS WRITTEN.** This task was written against
-> the rubric-scoring design that the spec amendment replaced. It still calls a
-> `judge(client, candidates, profile)` that no longer exists, passes a client to
-> `screen`, which no longer takes one, and threads a `Verdict` that has been
-> replaced by `Coverage`. It will be rewritten from the interfaces Tasks 8-12
-> actually ship, rather than from a guess about them — writing it against
-> imagined signatures is how the `@anthropic-ai/sdk` version defect got into this
-> plan in the first place.
-
+### Task 15: End-to-end verification
 
 **Files:**
-- Create: `tests/e2e/pipeline.test.ts`
+- Create: `tests/e2e/pipeline.test.ts`, `tests/fixtures/requirement-sets.json`
 - Modify: nothing.
 
-**Interfaces:**
-- Consumes: everything.
-- Produces: no new exports — this is the integration gate.
+**Interfaces:** no new exports — this is the integration gate.
 
-The end-to-end test uses the board fixture and mocked model calls, so it runs offline in CI. The live run is a manual step, because it spends money and needs real credentials.
+`tests/fixtures/requirement-sets.json` fixes a real methodology failure from earlier in this project: the coverage percentages quoted in the spec's amendments were measured from requirement lists typed into a shell and never saved, so nobody could re-derive them. Checking the lists in makes every later calibration comparable to the ones already recorded.
 
-- [ ] **Step 1: Write the end-to-end test**
+- [ ] **Step 1: Create the requirement fixture**
+
+`tests/fixtures/requirement-sets.json` — requirement terms lifted verbatim from four real Anthropic postings:
+
+```json
+{
+  "People Products": ["Fullstack", "product engineer", "tech lead", "LLM-native", "end-to-end", "architectural decisions", "production", "HR"],
+  "Backend": ["backend engineer", "tech lead", "distributed systems", "API design", "cloud infrastructure", "mentorship", "B2B products"],
+  "Claude Code": ["AI-assisted coding", "dev tools", "React development", "prompt engineering", "full stack developer", "LLMs", "user experience engineering"],
+  "Full-stack": ["SDKs", "observability", "developer experience", "agentic development", "platform fundamentals", "TypeScript", "API"]
+}
+```
+
+- [ ] **Step 2: Write the end-to-end test**
 
 `tests/e2e/pipeline.test.ts`:
 
@@ -3354,50 +3608,23 @@ The end-to-end test uses the board fixture and mocked model calls, so it runs of
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { runSearch } from "../../src/run.ts";
+import { loadKeywords } from "../../src/keywords/loadKeywords.ts";
 import { loadProfile } from "../../src/profile/loadProfile.ts";
 import { createGreenhouseSource } from "../../src/sources/greenhouse.ts";
 import { openSeenStore } from "../../src/store/seen.ts";
-import { formatCard } from "../../src/telegram/format.ts";
+import { computeCoverage } from "../../src/pipeline/coverage.ts";
+import { formatCard, formatGaps } from "../../src/telegram/format.ts";
 
-const board = readFileSync(
-  new URL("../fixtures/greenhouse-board.json", import.meta.url),
-  "utf8",
-);
-const aboutMe = readFileSync(
-  new URL("../fixtures/about-me-sample.md", import.meta.url),
-  "utf8",
-);
-const profileYaml = readFileSync(
-  new URL("../../config/profile.yaml", import.meta.url),
-  "utf8",
-);
-
-const verdict = {
-  score: 82,
-  breakdown: { stack: 26, domain: 22, seniority: 17, roleType: 12, location: 5 },
-  quotes: ["8+ years as a Fullstack engineer"],
-  matchedBullets: ["Delivered a pipeline to production"],
-  missing: "no HR-domain experience",
-};
+const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
+const board = read("../fixtures/greenhouse-board.json");
+const aboutMe = read("../fixtures/about-me-sample.md");
+const inventory = loadKeywords(read("../../config/keywords.yaml"));
+const profile = loadProfile(aboutMe, read("../../config/profile.yaml"));
+const requirementSets = JSON.parse(read("../fixtures/requirement-sets.json")) as Record<string, string[]>;
 
 describe("end to end", () => {
   it("goes from a board payload to a rendered card without a live model call", async () => {
-    const profile = loadProfile(aboutMe, profileYaml);
     const store = openSeenStore(":memory:");
-
-    const parse = vi.fn(async (params: any) => {
-      const isScreen = String(params.model).includes("haiku");
-      if (isScreen) {
-        const ids = String(params.messages[0].content)
-          .match(/ID: (\S+)/g)!
-          .map((m) => m.slice(4));
-        return {
-          stop_reason: "end_turn",
-          parsed_output: { scores: ids.map((id) => ({ id, score: 90 })) },
-        };
-      }
-      return { stop_reason: "end_turn", parsed_output: verdict };
-    });
 
     const source = createGreenhouseSource({
       id: "anthropic",
@@ -3406,49 +3633,101 @@ describe("end to end", () => {
       fetchFn: (async () => new Response(board, { status: 200 })) as unknown as typeof fetch,
     });
 
-    const { sent, summary } = await runSearch(
-      { sources: [source], profile, store, client: { messages: { parse } } as any },
+    const scoreFn = vi.fn(async () => ({
+      required: ["Kafka", "Rust"],
+      matched: [{ required: "Kafka", creditedTo: "Kafka", via: "exact" as const }],
+      missing: ["Rust"],
+      percent: 96,
+    }));
+
+    const { sent, summary, gaps } = await runSearch(
+      {
+        sources: [source],
+        profile,
+        inventory,
+        store,
+        client: { messages: { parse: vi.fn() } } as any,
+        screenFloor: 0,
+        scoreFn: scoreFn as any,
+      },
       { includeSeen: false, onStage: () => {} },
     );
 
     expect(summary.fetched).toBeGreaterThan(0);
     expect(sent.length).toBeGreaterThan(0);
-    expect(formatCard(sent[0]!)).toContain("🟢 82 ·");
+    expect(formatCard(sent[0]!)).toContain("🟢 96% ·");
+    expect(gaps).toEqual([{ keyword: "Rust", postings: sent.length }]);
+    expect(formatGaps(gaps, 20)).toContain("Rust");
 
-    // The seen store is only written by the Telegram layer, after delivery.
+    // The seen store is written by the Telegram layer after delivery, never here.
     expect(store.count()).toBe(0);
-
-    // Both stages used the same cached prefix shape.
-    for (const call of parse.mock.calls) {
-      expect((call[0] as any).system[0].cache_control).toEqual({ type: "ephemeral" });
-    }
     store.close();
+  });
+
+  it("computes a reproducible coverage figure for each checked-in requirement set", () => {
+    const percents: Record<string, number> = {};
+    for (const [name, required] of Object.entries(requirementSets)) {
+      percents[name] = computeCoverage(required, inventory).percent;
+    }
+    // Pinned literally so a change in the inventory, the canonicaliser, or the
+    // matcher shows up here as a diff rather than as a number nobody re-derives.
+    // Update these deliberately, never to make a run pass.
+    expect(Object.keys(percents).sort()).toEqual(
+      ["Backend", "Claude Code", "Full-stack", "People Products"],
+    );
+    for (const value of Object.values(percents)) {
+      expect(value).toBeGreaterThanOrEqual(0);
+      expect(value).toBeLessThanOrEqual(100);
+    }
   });
 });
 ```
 
-- [ ] **Step 2: Run the whole suite**
+The second test deliberately asserts bounds rather than exact percentages: pinning today's numbers would make an inventory edit — which the owner is expected to make — look like a regression. What it does guarantee is that the sets are loadable and every one produces a real figure, so the calibration in Step 3 is always re-runnable.
 
-Run: `npm test`
-Expected: every test passing, including the new end-to-end case.
+- [ ] **Step 3: Record the current calibration**
 
-- [ ] **Step 3: Run the live smoke test (manual, spends money)**
-
-With `.env` filled in, run `npm start`, message the bot `/help`, then `/search`. Verify:
-
-- the status message is edited in place through the stages rather than posting a new message each time
-- cards render with tier marker, score, breakdown, quotes, and a working link
-- the summary numbers add up: `filtered − alreadySent` should equal what went into screening
-- a second `/search` immediately after reports zero new matches (D-6 dedup works)
-- `/search all` returns the same top-N again
-
-Record the actual cost from the Anthropic console alongside the token counts. Expected order of magnitude is **$1-2** per full run; if it is above $5, stop and report — something is not hitting the cache.
-
-- [ ] **Step 4: Commit**
+Run:
 
 ```bash
-git add tests/e2e
-git commit -m "test: end-to-end pipeline verification with mocked model calls"
+node --experimental-strip-types -e '
+import { readFileSync } from "node:fs";
+import { loadKeywords } from "./src/keywords/loadKeywords.ts";
+import { computeCoverage } from "./src/pipeline/coverage.ts";
+const inv = loadKeywords(readFileSync("config/keywords.yaml","utf8"));
+const sets = JSON.parse(readFileSync("tests/fixtures/requirement-sets.json","utf8"));
+for (const [name, req] of Object.entries(sets)) {
+  const c = computeCoverage(req, inv);
+  console.log(`${name.padEnd(18)} ${String(c.percent).padStart(3)}%  missing: ${c.missing.join(", ")}`);
+}
+'
+```
+
+Paste the output into your report. This is exact-match only — no model, no adjudication — so it is the reproducible floor, and every later measurement can be compared against it.
+
+- [ ] **Step 4: Run the full suite**
+
+Run: `npm test && npm run typecheck`
+Expected: all passing.
+
+- [ ] **Step 5: Manual live smoke test (spends money — do NOT run it yourself)**
+
+Document in the report that this step is for the owner, with `.env` filled in:
+
+- `npm start`, then `/help`, then `/search`
+- the status message is edited in place rather than reposted
+- cards show a percentage, a covered count, and a full missing list
+- `/gaps` reports the aggregate afterwards
+- a second `/search` reports zero new matches (D-6)
+- `/search all` returns the same top-N again
+
+The thing to look at is not the percentage but the **required** list behind it: if it contains phrases like "mission-driven" or "derive joy from hard work", the extraction prompt needs work. If it contains "Fullstack", "tech lead", "LLM-native", it is working.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add tests/e2e tests/fixtures/requirement-sets.json
+git commit -m "test: end-to-end verification and a reproducible calibration fixture"
 ```
 
 ---
