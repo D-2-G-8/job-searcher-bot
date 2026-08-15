@@ -64,13 +64,16 @@ describe("end to end", () => {
     }
     // Pinned literally so a change in the inventory, the canonicaliser, or the
     // matcher shows up here as a diff rather than as a number nobody re-derives.
-    // Update these deliberately, never to make a run pass.
-    expect(Object.keys(percents).sort()).toEqual(
-      ["Backend", "Claude Code", "Full-stack", "People Products"],
-    );
-    for (const value of Object.values(percents)) {
-      expect(value).toBeGreaterThanOrEqual(0);
-      expect(value).toBeLessThanOrEqual(100);
-    }
+    // These are the Amendment 2 exact-matching baseline (28% average, 14-38%
+    // range) — re-derived from the current config/keywords.yaml and requirement
+    // fixtures via computeCoverage() when this test was last written. Update
+    // these deliberately, when the inventory or matcher genuinely changes,
+    // never to make a run pass.
+    expect(percents).toEqual({
+      "People Products": 38,
+      Backend: 29,
+      "Claude Code": 14,
+      "Full-stack": 29,
+    });
   });
 });
