@@ -21,7 +21,8 @@ export type Band = "apply" | "close" | "below";
 export interface Coverage {
   /** The posting's required keywords, as the posting phrased them, de-duplicated. */
   required: string[];
-  matched: { required: string; creditedTo: string }[];
+  /** `via: "exact"` came from the keyword index; `"model"` from adjudication (D-1c). */
+  matched: { required: string; creditedTo: string; via: "exact" | "model" }[];
   missing: string[];
   /** matched / required, 0-100, rounded. 0 when there are no requirements. */
   percent: number;

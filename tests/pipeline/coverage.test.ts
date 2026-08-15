@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeCoverage } from "../../src/pipeline/coverage.ts";
+import { applyAdjudication, computeCoverage } from "../../src/pipeline/coverage.ts";
 import { loadKeywords } from "../../src/keywords/loadKeywords.ts";
 
 const inventory = loadKeywords(`
@@ -15,7 +15,7 @@ describe("computeCoverage", () => {
   it("credits an exact match", () => {
     const c = computeCoverage(["Kafka"], inventory);
     expect(c.percent).toBe(100);
-    expect(c.matched).toEqual([{ required: "Kafka", creditedTo: "Kafka" }]);
+    expect(c.matched).toEqual([{ required: "Kafka", creditedTo: "Kafka", via: "exact" }]);
     expect(c.missing).toEqual([]);
   });
 
@@ -28,6 +28,7 @@ describe("computeCoverage", () => {
     expect(c.matched[0]).toEqual({
       required: "large language models",
       creditedTo: "LLM",
+      via: "exact",
     });
   });
 
@@ -55,5 +56,36 @@ describe("computeCoverage", () => {
       missing: [],
       percent: 0,
     });
+  });
+});
+
+describe("applyAdjudication", () => {
+  it("moves an adjudicated term from missing to matched and marks it inferred", () => {
+    const base = computeCoverage(["Kafka", "LLM-native"], inventory);
+    const after = applyAdjudication(base, new Map([["LLM-native", "LLM"]]));
+    expect(after.missing).toEqual([]);
+    expect(after.matched).toContainEqual({
+      required: "LLM-native",
+      creditedTo: "LLM",
+      via: "model",
+    });
+    expect(after.percent).toBe(100);
+  });
+
+  it("keeps exact matches marked exact", () => {
+    const after = applyAdjudication(computeCoverage(["Kafka"], inventory), new Map());
+    expect(after.matched[0]?.via).toBe("exact");
+  });
+
+  it("ignores a credit for a term that is not missing", () => {
+    const base = computeCoverage(["Kafka"], inventory);
+    const after = applyAdjudication(base, new Map([["Redis", "Kafka"]]));
+    expect(after).toEqual(base);
+  });
+
+  it("recomputes the percentage from the new match count", () => {
+    const base = computeCoverage(["Kafka", "a", "b", "c"], inventory);
+    expect(base.percent).toBe(25);
+    expect(applyAdjudication(base, new Map([["a", "Kafka"]])).percent).toBe(50);
   });
 });

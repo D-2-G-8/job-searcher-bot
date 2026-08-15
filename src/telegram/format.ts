@@ -12,11 +12,18 @@ export function formatCard(scored: ScoredJob): string {
   const { job, coverage, band } = scored;
   const marker = band === "apply" ? "🟢" : "🟡";
 
+  const inferred = coverage.matched.filter((m) => m.via === "model").length;
+  const coveredLine =
+    inferred === 0
+      ? `Covered ${coverage.matched.length} of ${coverage.required.length} required keywords.`
+      : `Covered ${coverage.matched.length} of ${coverage.required.length} required keywords ` +
+        `(${inferred} inferred — worded differently in your resume).`;
+
   const lines = [
     `${marker} ${coverage.percent}% · ${job.title}`,
     `${job.company} · ${formatLocationTags(job.locationTags)}: ${job.location}`,
     "",
-    `Covered ${coverage.matched.length} of ${coverage.required.length} required keywords.`,
+    coveredLine,
     "",
   ];
 

@@ -19,9 +19,9 @@ const scored: ScoredJob = {
   coverage: {
     required: ["Fullstack", "tech lead", "LLM-native", "HR systems"],
     matched: [
-      { required: "Fullstack", creditedTo: "full-stack" },
-      { required: "tech lead", creditedTo: "tech lead" },
-      { required: "LLM-native", creditedTo: "LLM" },
+      { required: "Fullstack", creditedTo: "full-stack", via: "exact" },
+      { required: "tech lead", creditedTo: "tech lead", via: "exact" },
+      { required: "LLM-native", creditedTo: "LLM", via: "exact" },
     ],
     missing: ["HR systems"],
     percent: 75,
@@ -74,6 +74,21 @@ describe("formatCard", () => {
     };
     const card = formatCard(many);
     for (let i = 0; i < 25; i += 1) expect(card).toContain(`kw-${i}`);
+  });
+
+  it("marks a model-inferred credit so an inferred match is not read as a literal one", () => {
+    const inferred = {
+      ...scored,
+      coverage: {
+        ...scored.coverage,
+        matched: [
+          { required: "Fullstack", creditedTo: "full-stack", via: "exact" as const },
+          { required: "LLM-native", creditedTo: "LLM", via: "model" as const },
+        ],
+      },
+    };
+    const card = formatCard(inferred);
+    expect(card).toContain("1 inferred");
   });
 });
 
