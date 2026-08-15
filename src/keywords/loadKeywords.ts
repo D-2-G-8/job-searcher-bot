@@ -52,8 +52,23 @@ export function loadKeywords(keywordsYaml: string): KeywordInventory {
           `${JSON.stringify(target)}, which is not a keyword in any cluster.`,
       );
     }
+
+    // An alias whose canonical form collides with a different keyword would
+    // silently hijack that keyword's index entry and corrupt all scores. Only
+    // allow self-referential collisions (e.g., "nodejs" -> "Node.js", where both
+    // canonicalise to "nodejs").
+    const canonicalAlias = canonical(alias);
+    const existing = canonicalIndex.get(canonicalAlias);
+    if (existing !== undefined && existing !== resolved) {
+      throw new Error(
+        `config/keywords.yaml: alias ${JSON.stringify(alias)} (canonical: ` +
+          `${JSON.stringify(canonicalAlias)}) would hijack keyword ` +
+          `${JSON.stringify(existing)} and redirect it to ${JSON.stringify(target)}.`,
+      );
+    }
+
     aliasMap.set(alias, resolved);
-    canonicalIndex.set(canonical(alias), resolved);
+    canonicalIndex.set(canonicalAlias, resolved);
   }
 
   return { clusters, all, aliases: aliasMap, canonicalIndex };

@@ -44,4 +44,17 @@ aliases:
   it("rejects a file with no clusters", () => {
     expect(() => loadKeywords("clusters: []\naliases: {}\n")).toThrow(/cluster/i);
   });
+
+  it("rejects an alias whose canonical form hijacks a different keyword", () => {
+    const bad = `
+clusters:
+  - name: a
+    keywords: [Kafka, PostgreSQL]
+aliases:
+  kafka: PostgreSQL
+`;
+    expect(() => loadKeywords(bad)).toThrow(/hijack/);
+    expect(() => loadKeywords(bad)).toThrow(/Kafka/);
+    expect(() => loadKeywords(bad)).toThrow(/PostgreSQL/);
+  });
 });
