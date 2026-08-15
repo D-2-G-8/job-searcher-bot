@@ -63,6 +63,9 @@ describe("runSearch", () => {
     expect(summary.filtered).toBe(2);
     expect(summary.judged).toBe(2);
     expect(summary.unscored).toBe(0);
+    expect(summary.screened).toBe(2);
+    expect(summary.droppedForBudget).toBe(0);
+    expect(summary.modelErrors).toEqual([]);
   });
 
   it("counts a posting whose scoring returned null as unscored, not as zero", async () => {
@@ -130,6 +133,46 @@ describe("runSearch", () => {
     }) as any;
     await runSearch(d, opts);
     expect(scoreFn).toHaveBeenCalledTimes(5);
+  });
+
+  it("reports both how many passed the screen and how many were dropped for budget, rather than hiding the drop (spec Error handling)", async () => {
+    const scoreFn = vi.fn(async () => coverage(96));
+    const many = Array.from({ length: 50 }, (_, i) => raw(String(i)));
+    const d = deps({
+      sources: [sourceOf(many)],
+      profile: { ...profile, maxJudge: 5 },
+      scoreFn,
+    }) as any;
+    const { summary } = await runSearch(d, opts);
+    // All 50 postings carry the same inventory-hit text and screenFloor is 1,
+    // so every one of them passes the vocabulary screen before the budget cap
+    // is applied.
+    expect(summary.screened).toBe(50);
+    expect(summary.droppedForBudget).toBe(45);
+    expect(summary.judged).toBe(5);
+  });
+
+  it("names a failing model call's error in the summary instead of an anonymous unscored count", async () => {
+    const d = deps({
+      scoreFn: undefined,
+      client: {
+        messages: { parse: vi.fn().mockRejectedValue(new Error("401 invalid x-api-key")) },
+      },
+    }) as any;
+    const { summary } = await runSearch(d, opts);
+    expect(summary.unscored).toBe(2);
+    expect(summary.modelErrors).toContain("extract: 401 invalid x-api-key");
+  });
+
+  it("deduplicates identical model failures across postings into one summary line", async () => {
+    const d = deps({
+      scoreFn: undefined,
+      client: {
+        messages: { parse: vi.fn().mockRejectedValue(new Error("429 rate limited")) },
+      },
+    }) as any;
+    const { summary } = await runSearch(d, opts);
+    expect(summary.modelErrors).toEqual(["extract: 429 rate limited"]);
   });
 
   it("aggregates gaps across every scored posting, including ones below the bar", async () => {

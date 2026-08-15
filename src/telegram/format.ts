@@ -40,17 +40,36 @@ export function formatCard(scored: ScoredJob): string {
   return lines.join("\n");
 }
 
-export function formatSummary(summary: RunSummary, sentCount: number): string {
+export function formatSummary(
+  summary: RunSummary,
+  sentCount: number,
+  failedDeliveries = 0,
+): string {
+  const screenedLine =
+    `Screened to ${summary.screened}` +
+    (summary.droppedForBudget > 0
+      ? ` (${summary.droppedForBudget} dropped for budget — raise maxJudge to see them)`
+      : "") +
+    ` · scored ${summary.judged} · below the bar: ${summary.below} · not scored: ${summary.unscored}`;
+
   const lines = [
     `Fetched ${summary.fetched} · after filters ${summary.filtered} · ` +
       `already sent: ${summary.alreadySent}`,
-    `Screened to ${summary.screened} · scored ${summary.judged} · ` +
-      `below the bar: ${summary.below} · not scored: ${summary.unscored}`,
+    screenedLine,
     `sent: ${sentCount}`,
   ];
   if (sentCount === 0) lines.push("Nothing cleared the bar this run.");
+  if (failedDeliveries > 0) {
+    lines.push(
+      `Could not deliver ${failedDeliveries} card(s) — not marked as sent, ` +
+        `will be offered again next run.`,
+    );
+  }
   if (summary.sourceErrors.length > 0) {
     lines.push(`Source failures: ${summary.sourceErrors.join("; ")}`);
+  }
+  if (summary.modelErrors.length > 0) {
+    lines.push(`Model failures: ${summary.modelErrors.join("; ")}`);
   }
   return lines.join("\n");
 }

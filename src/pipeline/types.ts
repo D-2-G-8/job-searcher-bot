@@ -39,9 +39,14 @@ export interface RunSummary {
   fetched: number;
   filtered: number;
   alreadySent: number;
+  /** How many postings passed the vocabulary screen (D-10), before the budget cap. */
   screened: number;
+  /** How many of `screened` were dropped for the per-run budget cap rather than scored. */
+  droppedForBudget: number;
   judged: number;
   unscored: number;
   below: number;
   sourceErrors: string[];
+  /** Deduplicated model-call failure messages (extraction or adjudication), mirroring sourceErrors. */
+  modelErrors: string[];
 }

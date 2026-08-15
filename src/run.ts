@@ -58,10 +58,15 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
 
   opts.onStage(`Screening ${fresh.length} postings…`);
   const screened = screen(fresh, deps.inventory, deps.screenFloor ?? DEFAULT_SCREEN_FLOOR);
+  // The spec's Error handling section requires the budget cap to be reported,
+  // not silently applied: anything past `maxJudge` is dropped for cost, and
+  // the owner needs the count to know whether raising the cap is worth it.
   const candidates = screened.slice(0, deps.profile.maxJudge);
+  const droppedForBudget = screened.length - candidates.length;
 
   opts.onStage(`Scoring ${candidates.length} postings…`);
   const scored: { job: Job; coverage: Coverage }[] = [];
+  const modelErrors = new Set<string>();
   let unscored = 0;
   let done = 0;
   let next = 0;
@@ -69,7 +74,9 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
   async function worker(): Promise<void> {
     while (next < candidates.length) {
       const candidate = candidates[next++]!;
-      const coverage = await scoreFn(deps.client, candidate.job, deps.inventory);
+      const coverage = await scoreFn(deps.client, candidate.job, deps.inventory, (message) =>
+        modelErrors.add(message),
+      );
       if (coverage === null) unscored += 1;
       else scored.push({ job: candidate.job, coverage });
       done += 1;
@@ -92,11 +99,13 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
       fetched: all.length,
       filtered: kept.length,
       alreadySent,
-      screened: candidates.length,
+      screened: screened.length,
+      droppedForBudget,
       judged: scored.length,
       unscored,
       below: belowCount,
       sourceErrors,
+      modelErrors: [...modelErrors],
     },
   };
 }

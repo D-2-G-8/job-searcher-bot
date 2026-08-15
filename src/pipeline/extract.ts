@@ -42,6 +42,7 @@ const PROMPT = [
 export async function extractRequirements(
   client: MessagesClient,
   job: Job,
+  reportError?: (message: string) => void,
 ): Promise<string[] | null> {
   let parsed: unknown;
   let stopReason: string | null;
@@ -49,7 +50,13 @@ export async function extractRequirements(
   try {
     const response = await client.messages.parse({
       model: EXTRACT_MODEL,
-      max_tokens: 8192,
+      // A ceiling, not a spend: thinking is on by default for this model and
+      // shares this budget with the output. 8192 could be exhausted by a long
+      // posting before the JSON is emitted, producing a truncated response
+      // that used to fall through to `null` indistinguishably from any other
+      // failure. 32000 gives real headroom; stop_reason is still checked below
+      // so a truncation that happens anyway is reported, not swallowed.
+      max_tokens: 32000,
       output_config: { effort: "high", format: FORMAT },
       messages: [
         {
@@ -60,7 +67,19 @@ export async function extractRequirements(
     });
     parsed = response.parsed_output;
     stopReason = response.stop_reason;
-  } catch {
+  } catch (error) {
+    // A bare catch used to collapse a 401, a 429, a 404 on a wrong model id and
+    // a network failure into the same anonymous unscored count. Naming the
+    // message here is what lets the owner act on it instead of guessing.
+    reportError?.(`extract: ${(error as Error).message}`);
+    return null;
+  }
+
+  if (stopReason === "max_tokens") {
+    // Reported as its own condition, not folded into the generic null: this is
+    // a truncated response, not a rejected or malformed one, and it means the
+    // budget above needs raising further rather than the prompt needing a fix.
+    reportError?.("extract: response truncated at max_tokens");
     return null;
   }
 

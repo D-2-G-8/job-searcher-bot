@@ -110,10 +110,12 @@ describe("formatSummary", () => {
     filtered: 249,
     alreadySent: 12,
     screened: 30,
+    droppedForBudget: 0,
     judged: 28,
     unscored: 2,
     below: 18,
     sourceErrors: [],
+    modelErrors: [],
   };
 
   it("accounts for every stage so a small result set is explainable", () => {
@@ -133,5 +135,29 @@ describe("formatSummary", () => {
 
   it("says plainly when nothing cleared the bar", () => {
     expect(formatSummary({ ...summary, below: 30 }, 0)).toContain("Nothing cleared the bar");
+  });
+
+  it("reports how many postings were dropped for the budget cap rather than hiding the drop", () => {
+    const text = formatSummary({ ...summary, screened: 205, droppedForBudget: 175 }, 10);
+    expect(text).toContain("Screened to 205");
+    expect(text).toContain("175 dropped for budget");
+  });
+
+  it("says nothing about a budget drop when nothing was dropped", () => {
+    expect(formatSummary(summary, 10)).not.toContain("dropped for budget");
+  });
+
+  it("names a model failure instead of hiding it in the unscored count", () => {
+    expect(
+      formatSummary({ ...summary, modelErrors: ["extract: 401 invalid x-api-key"] }, 10),
+    ).toContain("extract: 401 invalid x-api-key");
+  });
+
+  it("reports failed card deliveries so the owner knows they were not marked as sent", () => {
+    expect(formatSummary(summary, 8, 2)).toContain("Could not deliver 2 card");
+  });
+
+  it("says nothing about delivery failures when there were none", () => {
+    expect(formatSummary(summary, 10)).not.toContain("Could not deliver");
   });
 });

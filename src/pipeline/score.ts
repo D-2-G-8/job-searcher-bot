@@ -16,13 +16,14 @@ export async function scoreOne(
   client: MessagesClient,
   job: Job,
   inventory: KeywordInventory,
+  reportError?: (message: string) => void,
 ): Promise<Coverage | null> {
-  const required = await extractRequirements(client, job);
+  const required = await extractRequirements(client, job, reportError);
   if (required === null) return null;
 
   const exact = computeCoverage(required, inventory);
   if (exact.missing.length === 0) return exact;
 
-  const credits = await adjudicateUnmatched(client, exact.missing, inventory);
+  const credits = await adjudicateUnmatched(client, exact.missing, inventory, reportError);
   return applyAdjudication(exact, credits);
 }

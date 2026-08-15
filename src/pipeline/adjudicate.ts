@@ -39,6 +39,7 @@ export async function adjudicateUnmatched(
   client: MessagesClient,
   unmatched: string[],
   inventory: KeywordInventory,
+  reportError?: (message: string) => void,
 ): Promise<Map<string, string>> {
   const credits = new Map<string, string>();
   if (unmatched.length === 0) return credits;
@@ -72,13 +73,25 @@ export async function adjudicateUnmatched(
   try {
     const response = await client.messages.parse({
       model: ADJUDICATE_MODEL,
-      max_tokens: 4096,
+      // See extract.ts for why this is 32000, not the previous 8192: thinking
+      // shares this budget by default and a large UNMATCHED batch can exhaust
+      // it before the JSON is emitted. A ceiling, not a spend.
+      max_tokens: 32000,
       output_config: { effort: "high", format: FORMAT },
       messages: [{ role: "user", content: prompt }],
     });
     parsed = response.parsed_output;
     stopReason = response.stop_reason;
-  } catch {
+  } catch (error) {
+    // Named, not swallowed — see extract.ts's catch block for why this matters.
+    reportError?.(`adjudicate: ${(error as Error).message}`);
+    return credits;
+  }
+
+  if (stopReason === "max_tokens") {
+    // Reported as its own condition rather than folded into the generic
+    // empty-credits fallback — see extract.ts.
+    reportError?.("adjudicate: response truncated at max_tokens");
     return credits;
   }
 
