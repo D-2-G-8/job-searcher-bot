@@ -36,10 +36,16 @@ describe("extractRequirements", () => {
     expect(await extractRequirements(c as any, j)).toEqual(["Kafka"]);
   });
 
-  it("locates a keyword case-insensitively and across punctuation", async () => {
-    const { client: c } = client({ keywords: ["node.js"] });
-    const j = job("Strong NodeJS background required.");
-    expect(await extractRequirements(c as any, j)).toEqual(["node.js"]);
+  it("drops a short keyword that is only a substring spanning two adjacent words (D-4a boundary)", async () => {
+    const { client: c } = client({ keywords: ["Go"] });
+    const j = job("We value candidates with strong opinions, loosely held.");
+    expect(await extractRequirements(c as any, j)).toEqual([]);
+  });
+
+  it("locates a keyword case-insensitively and across different punctuation between the same word boundaries", async () => {
+    const { client: c } = client({ keywords: ["front-end"] });
+    const j = job("Looking for a strong FRONT END engineer.");
+    expect(await extractRequirements(c as any, j)).toEqual(["front-end"]);
   });
 
   it("uses the strong model and sets no forbidden parameters", async () => {
