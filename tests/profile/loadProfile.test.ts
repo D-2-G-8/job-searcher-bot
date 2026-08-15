@@ -15,23 +15,16 @@ describe("loadProfile", () => {
   it("combines the resume bullets with the configured criteria", () => {
     const profile = loadProfile(aboutMe, yaml);
     expect(profile.bullets).toHaveLength(2);
-    expect(profile.thresholds).toEqual({ strong: 75, watch: 65 });
+    expect(profile.thresholds).toEqual({ apply: 95, close: 80 });
     expect(profile.topN).toBe(10);
-    expect(profile.proficiency.python).toBe("basic");
-    expect(profile.proficiency.rust).toBe("none");
   });
 
   it("ships an empty stop-word list, per D-8", () => {
     expect(loadProfile(aboutMe, yaml).stopWords).toEqual([]);
   });
 
-  it("rejects a proficiency level outside the five-point scale", () => {
-    const bad = yaml.replace("python: basic", "python: dabbler");
-    expect(() => loadProfile(aboutMe, bad)).toThrow(/proficiency/i);
-  });
-
-  it("rejects a watch threshold above the strong threshold", () => {
-    const bad = yaml.replace("watch: 65", "watch: 90");
+  it("rejects a close threshold above the apply threshold", () => {
+    const bad = yaml.replace("close: 80", "close: 99");
     expect(() => loadProfile(aboutMe, bad)).toThrow(/threshold/i);
   });
 });

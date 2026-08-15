@@ -3,23 +3,20 @@ import { z } from "zod";
 import { parseAboutMe } from "./parseAboutMe.ts";
 import type { Profile } from "./types.ts";
 
-const levelSchema = z.enum(["expert", "strong", "working", "basic", "none"]);
-
 const configSchema = z
   .object({
     target: z.string().min(1),
     stopWords: z.array(z.string()).default([]),
     excludedDepartments: z.array(z.string()).default([]),
-    proficiency: z.record(levelSchema),
     thresholds: z.object({
-      strong: z.number().int().min(0).max(100),
-      watch: z.number().int().min(0).max(100),
+      apply: z.number().int().min(0).max(100),
+      close: z.number().int().min(0).max(100),
     }),
     topN: z.number().int().positive(),
     maxJudge: z.number().int().positive(),
   })
-  .refine((c) => c.thresholds.watch <= c.thresholds.strong, {
-    message: "thresholds.watch must not exceed thresholds.strong",
+  .refine((c) => c.thresholds.close <= c.thresholds.apply, {
+    message: "thresholds.close must not exceed thresholds.apply",
     path: ["thresholds"],
   });
 

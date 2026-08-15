@@ -1,7 +1,5 @@
 export type Lang = "ru" | "en";
 
-export type Level = "expert" | "strong" | "working" | "basic" | "none";
-
 export interface ExperienceBullet {
   company: string;
   ru: string;
@@ -13,8 +11,7 @@ export interface Profile {
   target: string;
   stopWords: string[];
   excludedDepartments: string[];
-  proficiency: Record<string, Level>;
-  thresholds: { strong: number; watch: number };
+  thresholds: { apply: number; close: number };
   topN: number;
   maxJudge: number;
 }

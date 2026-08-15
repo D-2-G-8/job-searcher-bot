@@ -2,8 +2,6 @@ import type { Lang } from "../profile/types.ts";
 
 export type LocationTag = "remote" | "usa" | "portugal" | "europe-onsite" | "other";
 
-export type Tier = "strong" | "watch" | "below";
-
 export interface Job {
   id: string;
   sourceId: string;

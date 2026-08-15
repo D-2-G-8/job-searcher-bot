@@ -25,8 +25,7 @@ const base: Profile = {
   target: "Senior/Staff full-stack with AI",
   stopWords: [],
   excludedDepartments: ["Finance"],
-  proficiency: { python: "basic" },
-  thresholds: { strong: 75, watch: 65 },
+  thresholds: { apply: 95, close: 80 },
   topN: 10,
   maxJudge: 30,
 };
