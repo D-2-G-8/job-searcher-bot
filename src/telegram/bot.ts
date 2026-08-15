@@ -2,9 +2,11 @@ import { Bot } from "grammy";
 import type { RunDeps, RunOutcome } from "../run.ts";
 import { runSearch } from "../run.ts";
 import type { Gap } from "../pipeline/gaps.ts";
+import { suggestForGaps, type Suggestion } from "../pipeline/suggest.ts";
 import type { Job, ScoredJob } from "../pipeline/types.ts";
+import type { Lang } from "../profile/types.ts";
 import type { SeenStore } from "../store/seen.ts";
-import { formatCard, formatGaps, formatSummary } from "./format.ts";
+import { formatCard, formatGaps, formatSuggestions, formatSummary } from "./format.ts";
 import { createProgress, type Progress } from "./progress.ts";
 
 const GAPS_SHOWN = 20;
@@ -47,13 +49,51 @@ export async function handleSearch(
       failedDeliveries += 1;
     }
   }
-  await deps.sendCard(formatSummary(summary, delivered.length, failedDeliveries));
+  // Same discipline as the per-card loop above: the summary is the last thing
+  // this run sends, so a failure here has nothing further to report to — but
+  // it must not propagate and abort the function before markSent runs below,
+  // or cards that already delivered would silently go unmarked.
+  try {
+    await deps.sendCard(formatSummary(summary, delivered.length, failedDeliveries));
+  } catch {
+    // Nothing left to notify the owner with; the delivery channel itself is
+    // what failed. Fall through so delivered cards are still marked sent.
+  }
 
   // Only the cards that actually delivered — never mark an undelivered card as
   // sent, but never discard a delivered one either. `/search all` deliberately
   // leaves the history untouched regardless.
   if (!opts.includeSeen && delivered.length > 0) {
     deps.markSent(delivered.map((s) => s.job));
+  }
+}
+
+export interface GapsDeps {
+  gaps: Gap[] | null;
+  suggest: (gaps: Gap[]) => Promise<Suggestion[]>;
+  sendCard: (text: string) => Promise<void>;
+}
+
+/**
+ * Spec D-16: suggestion generation is on demand — one model call, and only
+ * when there is something to explain. A suggester failure must not swallow
+ * the counts the owner already got: they were sent before the model call and
+ * stay sent regardless of how the call goes.
+ */
+export async function handleGaps(deps: GapsDeps): Promise<void> {
+  if (deps.gaps === null) {
+    await deps.sendCard("No run yet — use /search first, then /gaps reports what it found missing.");
+    return;
+  }
+
+  await deps.sendCard(formatGaps(deps.gaps, GAPS_SHOWN));
+  if (deps.gaps.length === 0) return;
+
+  try {
+    const suggestions = await deps.suggest(deps.gaps);
+    await deps.sendCard(formatSuggestions(suggestions));
+  } catch (error) {
+    await deps.sendCard(`Could not generate suggestions: ${(error as Error).message}`);
   }
 }
 
@@ -73,9 +113,17 @@ const HELP = [
   "/help — this list",
 ].join("\n");
 
+// No config field carries a target language for suggestion wording today —
+// `profile.target` is free text about the role, not a language tag, and
+// `config/profile.yaml` has nothing else that names one. Default to English:
+// it is the language `about-me.md`'s `en` column and every posting this bot
+// scores are already written in.
+const SUGGESTION_LANGUAGE: Lang = "en";
+
 export function createBot(deps: BotDeps): Bot {
   const bot = new Bot(deps.token);
   let running = false;
+  let suggesting = false;
   let lastGaps: Gap[] | null = null;
 
   bot.use(async (ctx, next) => {
@@ -94,13 +142,27 @@ export function createBot(deps: BotDeps): Bot {
     deps.store.reset();
     return ctx.reply("History cleared — every posting counts as new again.");
   });
-  bot.command("gaps", (ctx) =>
-    ctx.reply(
-      lastGaps === null
-        ? "No run yet — use /search first, then /gaps reports what it found missing."
-        : formatGaps(lastGaps, GAPS_SHOWN),
-    ),
-  );
+  bot.command("gaps", async (ctx) => {
+    // Same guard as /search (D-16): two concurrent /gaps must not both fire a
+    // model call.
+    if (suggesting) {
+      await ctx.reply("Already generating suggestions — wait for that to finish.");
+      return;
+    }
+    suggesting = true;
+    try {
+      await handleGaps({
+        gaps: lastGaps,
+        suggest: (gaps) =>
+          suggestForGaps(deps.runDeps.client, gaps, deps.runDeps.profile.bullets, SUGGESTION_LANGUAGE),
+        sendCard: async (text) => {
+          await ctx.reply(text, { link_preview_options: { is_disabled: true } });
+        },
+      });
+    } finally {
+      suggesting = false;
+    }
+  });
 
   bot.command("search", async (ctx) => {
     if (running) {

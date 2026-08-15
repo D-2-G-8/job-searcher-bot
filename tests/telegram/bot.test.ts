@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { handleSearch, isAllowed } from "../../src/telegram/bot.ts";
+import { handleGaps, handleSearch, isAllowed } from "../../src/telegram/bot.ts";
 import { formatGaps } from "../../src/telegram/format.ts";
 import type { ScoredJob } from "../../src/pipeline/types.ts";
+import type { Suggestion } from "../../src/pipeline/suggest.ts";
 
 describe("isAllowed", () => {
   it("accepts the configured chat", () => expect(isAllowed(12345, 12345)).toBe(true));
@@ -135,5 +136,78 @@ describe("handleSearch", () => {
     await handleSearch(deps as any, { includeSeen: false });
     expect(sendCard).toHaveBeenCalledTimes(1);
     expect(sendCard.mock.calls[0]![0]).toContain("Nothing cleared the bar");
+  });
+
+  it("still marks delivered cards as sent even when the summary itself fails to send", async () => {
+    const sendCard = vi.fn(async (text: string) => {
+      if (text.startsWith("Fetched")) throw new Error("Telegram unavailable");
+    });
+    const { deps, markSent } = harness({ sendCard });
+
+    // The summary send failing must not abort the run before markSent runs —
+    // the same discipline the per-card loop above already gets.
+    await expect(handleSearch(deps as any, { includeSeen: false })).resolves.toBeUndefined();
+
+    expect(markSent).toHaveBeenCalledWith([scored.job]);
+  });
+});
+
+function gapsHarness(over: Record<string, unknown> = {}) {
+  const sendCard = vi.fn(async (_text: string) => {});
+  const suggest = vi.fn(async (_gaps: unknown) => [] as Suggestion[]);
+  return {
+    sendCard,
+    suggest,
+    deps: {
+      gaps: [{ keyword: "Rust", postings: 3 }],
+      suggest,
+      sendCard,
+      ...over,
+    },
+  };
+}
+
+describe("handleGaps", () => {
+  it("says so and makes no model call before any run", async () => {
+    const { deps, suggest, sendCard } = gapsHarness({ gaps: null });
+    await handleGaps(deps as any);
+    expect(suggest).not.toHaveBeenCalled();
+    expect(sendCard).toHaveBeenCalledTimes(1);
+    expect(sendCard.mock.calls[0]![0]).toContain("No run yet");
+  });
+
+  it("reports the counts and then the suggestions after a run", async () => {
+    const suggestion: Suggestion = {
+      keyword: "Rust",
+      verdict: "absent",
+      wording: null,
+      fromBullet: null,
+    };
+    const { deps, sendCard } = gapsHarness({ suggest: vi.fn(async () => [suggestion]) });
+
+    await handleGaps(deps as any);
+
+    expect(sendCard).toHaveBeenCalledTimes(2);
+    expect(sendCard.mock.calls[0]![0]).toContain("Rust");
+    expect(sendCard.mock.calls[0]![0]).toContain("3");
+    expect(sendCard.mock.calls[1]![0]).toContain("Not in your experience");
+  });
+
+  it("still reports the counts when the suggester fails", async () => {
+    const { deps, sendCard } = gapsHarness({
+      suggest: vi.fn().mockRejectedValue(new Error("network down")),
+    });
+
+    await expect(handleGaps(deps as any)).resolves.toBeUndefined();
+
+    expect(sendCard.mock.calls[0]![0]).toContain("Rust");
+    expect(sendCard.mock.calls[1]![0]).toContain("network down");
+  });
+
+  it("makes no model call when the last run found no gaps to explain (D-16)", async () => {
+    const { deps, suggest, sendCard } = gapsHarness({ gaps: [] });
+    await handleGaps(deps as any);
+    expect(suggest).not.toHaveBeenCalled();
+    expect(sendCard).toHaveBeenCalledTimes(1);
   });
 });

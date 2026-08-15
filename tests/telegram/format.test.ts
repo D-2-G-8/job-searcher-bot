@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { formatCard, formatLocationTags, formatSummary } from "../../src/telegram/format.ts";
+import { formatCard, formatLocationTags, formatSuggestions, formatSummary } from "../../src/telegram/format.ts";
 import type { ScoredJob } from "../../src/pipeline/types.ts";
+import type { Suggestion } from "../../src/pipeline/suggest.ts";
 
 const scored: ScoredJob = {
   job: {
@@ -159,5 +160,50 @@ describe("formatSummary", () => {
 
   it("says nothing about delivery failures when there were none", () => {
     expect(formatSummary(summary, 10)).not.toContain("Could not deliver");
+  });
+});
+
+describe("formatSuggestions", () => {
+  const covered: Suggestion = {
+    keyword: "API design",
+    verdict: "covered",
+    wording: "Designed the ingestion pipeline's service APIs and their contracts.",
+    fromBullet: "Delivered a distributed ingestion pipeline to production",
+  };
+  const unclear: Suggestion = { keyword: "GraphQL", verdict: "unclear", wording: null, fromBullet: null };
+  const absent: Suggestion = { keyword: "Rust", verdict: "absent", wording: null, fromBullet: null };
+
+  it("says so plainly when there are no suggestions", () => {
+    expect(formatSuggestions([])).toContain("No suggestions");
+  });
+
+  it("gives a covered suggestion its proposed wording and the bullet it cites", () => {
+    const text = formatSuggestions([covered]);
+    expect(text).toContain("API design");
+    expect(text).toContain("Designed the ingestion pipeline's service APIs and their contracts.");
+    expect(text).toContain("Delivered a distributed ingestion pipeline to production");
+  });
+
+  it("lists an unclear keyword without inventing wording for it", () => {
+    const text = formatSuggestions([unclear]);
+    expect(text).toContain("GraphQL");
+    expect(text).not.toContain("add:");
+  });
+
+  it("reports an absent keyword as plainly as the other two verdicts (D-14)", () => {
+    const text = formatSuggestions([absent]);
+    expect(text).toContain("Rust");
+    expect(text).toContain("do not add");
+  });
+
+  it("separates all three verdicts when a batch contains every kind", () => {
+    const text = formatSuggestions([covered, unclear, absent]);
+    expect(text).toContain("API design");
+    expect(text).toContain("GraphQL");
+    expect(text).toContain("Rust");
+  });
+
+  it("tells her nothing here has been written to her resume or the inventory (D-15)", () => {
+    expect(formatSuggestions([covered])).toContain("config/keywords.yaml");
   });
 });

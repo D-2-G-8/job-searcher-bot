@@ -1,4 +1,5 @@
 import type { Gap } from "../pipeline/gaps.ts";
+import type { Suggestion } from "../pipeline/suggest.ts";
 import type { LocationTag, RunSummary, ScoredJob } from "../pipeline/types.ts";
 
 export function formatLocationTags(tags: LocationTag[]): string {
@@ -100,6 +101,56 @@ export function formatGaps(gaps: Gap[], limit: number): string {
     "",
     "Add one to config/keywords.yaml only if it is genuinely in your resume — " +
       "the inventory is a claim about the resume, and an interview will test it.",
+  );
+
+  return lines.join("\n");
+}
+
+/**
+ * Spec D-14/D-15. Three verdicts, and "absent" is reported as plainly as the
+ * other two — a gap she genuinely does not have tells her something real. The
+ * bot proposes; it never edits her resume or her inventory.
+ */
+export function formatSuggestions(suggestions: Suggestion[]): string {
+  if (suggestions.length === 0) {
+    return "No suggestions — run /search first, or nothing was missing.";
+  }
+
+  const covered = suggestions.filter((s) => s.verdict === "covered");
+  const unclear = suggestions.filter((s) => s.verdict === "unclear");
+  const absent = suggestions.filter((s) => s.verdict === "absent");
+
+  const lines: string[] = [];
+
+  if (covered.length > 0) {
+    lines.push("✍️ You have this — the posting just words it differently:", "");
+    for (const s of covered) {
+      lines.push(`• ${s.keyword}`);
+      lines.push(`  add: ${s.wording}`);
+      lines.push(`  from: "${s.fromBullet}"`);
+      lines.push("");
+    }
+  }
+
+  if (unclear.length > 0) {
+    lines.push(
+      "🤔 Only you know — your experience bullets do not settle these:",
+      unclear.map((s) => s.keyword).join(", "),
+      "",
+    );
+  }
+
+  if (absent.length > 0) {
+    lines.push(
+      "❌ Not in your experience — do not add these:",
+      absent.map((s) => s.keyword).join(", "),
+      "",
+    );
+  }
+
+  lines.push(
+    "Copy only what you can defend in an interview. Nothing here has been " +
+      "written to your resume or to config/keywords.yaml.",
   );
 
   return lines.join("\n");
