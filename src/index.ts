@@ -22,6 +22,10 @@ const inventory = loadKeywords(readFileSync(here("../config/keywords.yaml"), "ut
 const sources = loadSources(readFileSync(here("../config/sources.yaml"), "utf8"));
 
 const store = openSeenStore(here("../seen.sqlite").pathname);
+// The spec requires model errors and rate limits to be retried with backoff.
+// The Anthropic SDK already does this (`maxRetries` defaults to 2, covering
+// 429s and 5xxs) — deliberately not overridden here, and deliberately not
+// reimplemented as a second retry stack elsewhere in this codebase.
 const client = new Anthropic({ apiKey: env.anthropicApiKey }) as unknown as MessagesClient;
 
 const bot = createBot({
@@ -33,8 +37,13 @@ const bot = createBot({
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
-    void bot.stop();
-    store.close();
+    void (async () => {
+      // Await the stop before closing the store — a search still in flight
+      // must finish being told to stop before its database handle is closed
+      // out from under it.
+      await bot.stop();
+      store.close();
+    })();
   });
 }
 
