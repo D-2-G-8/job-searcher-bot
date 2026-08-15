@@ -3453,6 +3453,359 @@ git commit -m "test: end-to-end pipeline verification with mocked model calls"
 
 ---
 
+### Task 16: Model-adjudicated matching for unmatched requirements
+
+**Files:**
+- Create: `src/pipeline/adjudicate.ts`
+- Modify: `src/pipeline/coverage.ts` (add `applyAdjudication`), `src/pipeline/types.ts` (`matched` entries gain `via`), `src/telegram/format.ts` (mark inferred credits)
+- Test: `tests/pipeline/adjudicate.test.ts`, and extend `tests/pipeline/coverage.test.ts` and `tests/telegram/format.test.ts`
+
+**Interfaces:**
+- Consumes: `KeywordInventory` (Task 8), `Coverage` and `MessagesClient` (Task 10).
+- Produces:
+  - `adjudicateUnmatched(client: MessagesClient, unmatched: string[], inventory: KeywordInventory): Promise<Map<string, string>>`
+  - `applyAdjudication(coverage: Coverage, credits: Map<string, string>): Coverage`
+  - `Coverage["matched"]` entries become `{ required: string; creditedTo: string; via: "exact" | "model" }`
+
+Per spec **D-1b**, exact lookup runs first and only its leftovers reach the model. Per **D-1c**, a card must show which credits were inferred. Per **D-12**, nothing here may write to the inventory.
+
+Model: `claude-opus-5`, one batched request per posting, `effort: "high"`, `max_tokens: 4096`. Never set `temperature`, `top_p`, `top_k`, or `thinking`.
+
+Measured motivation: exact matching alone averaged 28% across four real postings; the terms it missed included `LLM-native` against the inventory's `LLM` and `end-to-end` against `end-to-end ownership`. Naive substring containment was measured too and rejected — it also credited `API` to `Claude API`, which is wrong.
+
+- [ ] **Step 1: Write the failing tests**
+
+`tests/pipeline/adjudicate.test.ts`:
+
+```ts
+import { describe, expect, it, vi } from "vitest";
+import { adjudicateUnmatched } from "../../src/pipeline/adjudicate.ts";
+import { loadKeywords } from "../../src/keywords/loadKeywords.ts";
+
+const inventory = loadKeywords(`
+clusters:
+  - name: core
+    keywords: [LLM, end-to-end ownership, architecture, Kafka]
+aliases: {}
+`);
+
+function client(output: unknown, stopReason = "end_turn") {
+  const parse = vi.fn(async () => ({ parsed_output: output, stop_reason: stopReason }));
+  return { client: { messages: { parse } }, parse };
+}
+
+describe("adjudicateUnmatched", () => {
+  it("credits a term the model maps to a real inventory keyword", async () => {
+    const { client: c } = client({
+      credits: [{ required: "LLM-native", creditedTo: "LLM" }],
+    });
+    const map = await adjudicateUnmatched(c as any, ["LLM-native"], inventory);
+    expect(map.get("LLM-native")).toBe("LLM");
+  });
+
+  it("discards a credit naming a keyword the inventory does not hold", async () => {
+    const { client: c } = client({
+      credits: [{ required: "Rust systems work", creditedTo: "Rust" }],
+    });
+    const map = await adjudicateUnmatched(c as any, ["Rust systems work"], inventory);
+    expect(map.size).toBe(0);
+  });
+
+  it("discards a credit for a term that was not in the unmatched list", async () => {
+    const { client: c } = client({
+      credits: [{ required: "something nobody asked about", creditedTo: "Kafka" }],
+    });
+    const map = await adjudicateUnmatched(c as any, ["LLM-native"], inventory);
+    expect(map.size).toBe(0);
+  });
+
+  it("sends one request for the whole batch, not one per term", async () => {
+    const { client: c, parse } = client({ credits: [] });
+    await adjudicateUnmatched(c as any, ["a", "b", "c", "d"], inventory);
+    expect(parse).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes no request at all when nothing is unmatched", async () => {
+    const { client: c, parse } = client({ credits: [] });
+    const map = await adjudicateUnmatched(c as any, [], inventory);
+    expect(parse).not.toHaveBeenCalled();
+    expect(map.size).toBe(0);
+  });
+
+  it("uses the strong model and sets no forbidden parameters", async () => {
+    const { client: c, parse } = client({ credits: [] });
+    await adjudicateUnmatched(c as any, ["x"], inventory);
+    const params = parse.mock.calls[0]![0] as any;
+    expect(params.model).toBe("claude-opus-5");
+    expect(params.temperature).toBeUndefined();
+    expect(params.top_p).toBeUndefined();
+    expect(params.top_k).toBeUndefined();
+    expect(params.thinking).toBeUndefined();
+    expect(params.output_config.effort).toBe("high");
+  });
+
+  it("returns an empty map on refusal rather than crediting nothing silently", async () => {
+    const { client: c } = client(null, "refusal");
+    expect((await adjudicateUnmatched(c as any, ["x"], inventory)).size).toBe(0);
+  });
+
+  it("returns an empty map when the request throws", async () => {
+    const parse = vi.fn().mockRejectedValue(new Error("network down"));
+    const map = await adjudicateUnmatched({ messages: { parse } } as any, ["x"], inventory);
+    expect(map.size).toBe(0);
+  });
+});
+```
+
+The second and third tests are the guard that matters: the model is deciding *whether two terms mean the same thing*, and it must never be able to widen the inventory or credit a term nobody asked about. An unvalidated credit is the model writing its own answer key.
+
+Add to `tests/pipeline/coverage.test.ts`:
+
+```ts
+import { applyAdjudication, computeCoverage } from "../../src/pipeline/coverage.ts";
+
+describe("applyAdjudication", () => {
+  it("moves an adjudicated term from missing to matched and marks it inferred", () => {
+    const base = computeCoverage(["Kafka", "LLM-native"], inventory);
+    const after = applyAdjudication(base, new Map([["LLM-native", "LLM"]]));
+    expect(after.missing).toEqual([]);
+    expect(after.matched).toContainEqual({
+      required: "LLM-native",
+      creditedTo: "LLM",
+      via: "model",
+    });
+    expect(after.percent).toBe(100);
+  });
+
+  it("keeps exact matches marked exact", () => {
+    const after = applyAdjudication(computeCoverage(["Kafka"], inventory), new Map());
+    expect(after.matched[0]?.via).toBe("exact");
+  });
+
+  it("ignores a credit for a term that is not missing", () => {
+    const base = computeCoverage(["Kafka"], inventory);
+    const after = applyAdjudication(base, new Map([["Redis", "Kafka"]]));
+    expect(after).toEqual(base);
+  });
+
+  it("recomputes the percentage from the new match count", () => {
+    const base = computeCoverage(["Kafka", "a", "b", "c"], inventory);
+    expect(base.percent).toBe(25);
+    expect(applyAdjudication(base, new Map([["a", "Kafka"]])).percent).toBe(50);
+  });
+});
+```
+
+The inventory fixture in `coverage.test.ts` must gain `LLM` for these to run.
+
+Add to `tests/telegram/format.test.ts`:
+
+```ts
+it("marks a model-inferred credit so an inferred match is not read as a literal one", () => {
+  const inferred = {
+    ...scored,
+    coverage: {
+      ...scored.coverage,
+      matched: [
+        { required: "Fullstack", creditedTo: "full-stack", via: "exact" as const },
+        { required: "LLM-native", creditedTo: "LLM", via: "model" as const },
+      ],
+    },
+  };
+  const card = formatCard(inferred);
+  expect(card).toContain("1 inferred");
+});
+```
+
+- [ ] **Step 2: Run them and confirm they fail**
+
+Run: `npx vitest run tests/pipeline/adjudicate.test.ts tests/pipeline/coverage.test.ts tests/telegram/format.test.ts`
+Expected: FAIL — `adjudicate.ts` does not resolve, `applyAdjudication` is not exported, `via` is not on the type.
+
+- [ ] **Step 3: Extend the type**
+
+In `src/pipeline/types.ts`:
+
+```ts
+export interface Coverage {
+  required: string[];
+  matched: { required: string; creditedTo: string; via: "exact" | "model" }[];
+  missing: string[];
+  percent: number;
+}
+```
+
+`computeCoverage` sets `via: "exact"` on everything it credits.
+
+- [ ] **Step 4: Write the adjudicator**
+
+`src/pipeline/adjudicate.ts`:
+
+```ts
+import { z } from "zod";
+import { canonical } from "../keywords/canonical.ts";
+import type { KeywordInventory } from "../keywords/types.ts";
+import type { MessagesClient } from "./extract.ts";
+
+export const ADJUDICATE_MODEL = "claude-opus-5";
+
+const schema = z.object({
+  credits: z.array(z.object({ required: z.string(), creditedTo: z.string() })),
+});
+
+const FORMAT = {
+  type: "json_schema" as const,
+  schema: {
+    type: "object",
+    properties: {
+      credits: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { required: { type: "string" }, creditedTo: { type: "string" } },
+          required: ["required", "creditedTo"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["credits"],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Decides which unmatched requirement terms are covered by an inventory keyword
+ * under a different wording (spec D-1b). The model judges only whether two terms
+ * denote the same skill; it never computes a score, and every credit it returns
+ * is validated against the inventory before being believed.
+ */
+export async function adjudicateUnmatched(
+  client: MessagesClient,
+  unmatched: string[],
+  inventory: KeywordInventory,
+): Promise<Map<string, string>> {
+  const credits = new Map<string, string>();
+  if (unmatched.length === 0) return credits;
+
+  const prompt = [
+    "A candidate's resume claims the skills in INVENTORY.",
+    "A job posting requires the terms in UNMATCHED, none of which matched the",
+    "inventory by exact wording.",
+    "",
+    "For each UNMATCHED term, decide whether some INVENTORY keyword denotes the",
+    "same skill under different wording. Credit it only if a recruiter reading",
+    "the resume would agree the candidate has demonstrated that requirement.",
+    "",
+    "Credit a broader inventory keyword for a narrower requirement only when the",
+    "narrower one is genuinely part of it. Do NOT credit a narrower inventory",
+    "keyword for a broader requirement: a posting asking for 'API design' is not",
+    "covered by 'Claude API', because the resume claims one specific API and the",
+    "posting asks about the discipline.",
+    "",
+    "Omit any term you cannot confidently credit. Omitting is correct and",
+    "expected — a wrong credit tells the candidate her resume covers something it",
+    "does not, and she will find out in the interview.",
+    "",
+    `INVENTORY:\n${inventory.all.join("\n")}`,
+    "",
+    `UNMATCHED:\n${unmatched.join("\n")}`,
+  ].join("\n");
+
+  let parsed: unknown;
+  let stopReason: string | null;
+  try {
+    const response = await client.messages.parse({
+      model: ADJUDICATE_MODEL,
+      max_tokens: 4096,
+      output_config: { effort: "high", format: FORMAT },
+      messages: [{ role: "user", content: prompt }],
+    });
+    parsed = response.parsed_output;
+    stopReason = response.stop_reason;
+  } catch {
+    return credits;
+  }
+
+  if (stopReason === "refusal") return credits;
+  const validated = schema.safeParse(parsed);
+  if (!validated.success) return credits;
+
+  const askedAbout = new Map(unmatched.map((t) => [canonical(t), t]));
+
+  for (const credit of validated.data.credits) {
+    // The model may not widen the inventory (D-12) nor answer a question that
+    // was not asked. Both are silent-inflation routes; both are dropped here.
+    const term = askedAbout.get(canonical(credit.required));
+    const keyword = inventory.canonicalIndex.get(canonical(credit.creditedTo));
+    if (term === undefined || keyword === undefined) continue;
+    credits.set(term, keyword);
+  }
+
+  return credits;
+}
+```
+
+- [ ] **Step 5: Write `applyAdjudication`**
+
+Append to `src/pipeline/coverage.ts`:
+
+```ts
+export function applyAdjudication(
+  coverage: Coverage,
+  credits: Map<string, string>,
+): Coverage {
+  const stillMissing: string[] = [];
+  const matched = [...coverage.matched];
+
+  for (const term of coverage.missing) {
+    const creditedTo = credits.get(term);
+    if (creditedTo === undefined) stillMissing.push(term);
+    else matched.push({ required: term, creditedTo, via: "model" });
+  }
+
+  return {
+    required: coverage.required,
+    matched,
+    missing: stillMissing,
+    percent:
+      coverage.required.length === 0
+        ? 0
+        : Math.round((matched.length / coverage.required.length) * 100),
+  };
+}
+```
+
+- [ ] **Step 6: Mark inferred credits on the card**
+
+In `src/telegram/format.ts`, change the covered line so an inferred credit is visible:
+
+```ts
+const inferred = coverage.matched.filter((m) => m.via === "model").length;
+const coveredLine =
+  inferred === 0
+    ? `Covered ${coverage.matched.length} of ${coverage.required.length} required keywords.`
+    : `Covered ${coverage.matched.length} of ${coverage.required.length} required keywords ` +
+      `(${inferred} inferred — worded differently in your resume).`;
+```
+
+- [ ] **Step 7: Run the tests and the type-checker**
+
+Run: `npm test && npm run typecheck`
+Expected: all passing, no type errors.
+
+- [ ] **Step 8: Measure the gain on real data**
+
+Run the same four real requirement sets used to motivate this task and report the before/after percentages, using a stubbed client that returns the credits you would expect a competent model to give. State clearly in your report that this is a stub, not a live model call — it measures the plumbing, not the model's judgement, and the real number is only knowable with an API key.
+
+- [ ] **Step 9: Commit**
+
+```bash
+git add src/pipeline/adjudicate.ts src/pipeline/coverage.ts src/pipeline/types.ts src/telegram/format.ts tests
+git commit -m "feat: model-adjudicated matching for requirements the index misses"
+```
+
+---
+
 ## Deferred by this plan
 
 Recorded so v1 does not start from a blank page. All are in the spec's "Deferred to v1" section.

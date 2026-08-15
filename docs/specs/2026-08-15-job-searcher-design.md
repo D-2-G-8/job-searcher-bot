@@ -410,3 +410,86 @@ meaning and are replaced.
 Cost consequence: the run gets cheaper, not dearer. The old design made one
 cheap-model call per 25 postings plus one strong-model call per finalist. The new
 one makes no model call in the screen and one per finalist.
+
+
+---
+
+# AMENDMENT 2 — matching accuracy and inventory growth
+
+Date: 2026-08-15, after Tasks 1-12
+Amends: the coverage design established in Amendment 1
+
+## Why this amendment exists
+
+Amendment 1 set the metric. Running it against real data showed the metric works
+and the *inputs* do not reach the owner's target. Measured on requirement
+phrasings lifted verbatim from four live Anthropic postings, using the shipped
+`loadKeywords` → `computeCoverage` → `rank` → `formatCard` chain:
+
+| Posting | Exact matching | With naive containment |
+|---|---|---|
+| People Products | 38% | 50% |
+| Backend | 29% | 29% |
+| Claude Code | 14% | 43% |
+| Full-stack | 29% | 43% |
+| **average** | **28%** | **41%** |
+
+Target is 95%. Two distinct causes, only the first of which is a defect.
+
+**Cause 1 — exact matching under-counts.** `LLM-native` does not match the
+inventory's `LLM`; `end-to-end` does not match `end-to-end ownership`;
+`architectural decisions` does not match `architecture`. D-1a already said a
+model resolves synonyms; Task 10 shipped exact matching only. That was a gap
+between the decision and the task text, not a decision.
+
+**Cause 2 — the inventory is smaller than the vocabulary postings use.** Real
+requirements ask for `backend engineer`, `API design`, `cloud infrastructure`,
+`mentorship`, `observability`, `developer experience`, `SDKs`,
+`prompt engineering`. The owner plausibly has most of that experience; her
+68-keyword list distils her *achievements*, not her *vocabulary surface*. And the
+arithmetic is unforgiving: 95% means missing at most one term in twenty, which no
+68-term list reaches against free-form requirement prose.
+
+Naive containment was measured and rejected as the fix. It recovered
+`React development → React` correctly and `API → Claude API` incorrectly: the
+posting asked for APIs generally, the inventory holds Claude's API specifically.
+Fuzzy matching buys recall and sells precision, and precision is what makes the
+missing list worth acting on.
+
+## Decisions
+
+**D-1b. Matching is exact first, model-adjudicated for the remainder.**
+Every requirement is looked up in `canonicalIndex` — free, deterministic, and
+certain. Only the terms that fail that lookup are sent to the model, in one
+batched question per posting: for each, which inventory keyword genuinely denotes
+the same skill, or none. The model's answer is validated against the inventory
+before it is credited: a keyword it names that does not exist is discarded, not
+trusted. This is what D-1a meant by "a model resolves synonyms, but the
+arithmetic is arithmetic" — the model decides *whether* two terms denote the same
+thing; it never decides the score.
+
+**D-1c. A card distinguishes exact credit from inferred credit.**
+Each match records whether it came from the index or from the model. The owner is
+being told what her resume covers; a credit the model inferred is a weaker claim
+than a literal match, and hiding the difference would make the number less
+trustworthy than it looks. The card shows inferred matches marked.
+
+**D-11. The inventory is expected to grow, and the bot supplies the evidence.**
+The owner keeps the inventory by hand (D-9), so the bot's job is not to edit it
+but to tell her what to add. Across a run it aggregates every missing keyword,
+counts how many postings demanded each, and reports the most frequent. That list
+is simultaneously the answer to "what do I add to `keywords.yaml`" and "what do I
+add to my resume" — which is the same question, because the inventory is a claim
+about the resume.
+
+This is the mechanism by which coverage rises toward the threshold. The threshold
+stays at 95 (D-2a unchanged): it is a target the owner grows into, not a
+description of today. Reporting 28% against a 95% bar is the correct behaviour of
+a working system, not a failure of one.
+
+**D-12. Nothing may add a keyword to the inventory automatically.**
+Not the gap report, not the adjudicator, not a future convenience. D-9's reason
+holds: a keyword the owner did not put there is a claim about her experience that
+she never made, and coverage built on it would be a number she cannot defend in
+an interview. The gap report ends at "here is what postings ask for that you do
+not list" — the decision is hers, and so is the edit.
