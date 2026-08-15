@@ -1,0 +1,102 @@
+import { hardFilter } from "./pipeline/hardFilter.ts";
+import { normalize } from "./pipeline/normalize.ts";
+import { rank } from "./pipeline/rank.ts";
+import { screen } from "./pipeline/screen.ts";
+import { scoreOne as defaultScoreOne } from "./pipeline/score.ts";
+import { aggregateGaps, type Gap } from "./pipeline/gaps.ts";
+import type { MessagesClient } from "./pipeline/extract.ts";
+import type { Coverage, Job, RunSummary, ScoredJob } from "./pipeline/types.ts";
+import type { KeywordInventory } from "./keywords/types.ts";
+import type { Profile } from "./profile/types.ts";
+import type { JobSource } from "./sources/types.ts";
+import type { SeenStore } from "./store/seen.ts";
+
+const DEFAULT_SCREEN_FLOOR = 3;
+const SCORE_CONCURRENCY = 4;
+
+export interface RunDeps {
+  sources: JobSource[];
+  profile: Profile;
+  inventory: KeywordInventory;
+  store: SeenStore;
+  client: MessagesClient;
+  screenFloor?: number;
+  scoreFn?: typeof defaultScoreOne;
+}
+
+export interface RunOptions {
+  includeSeen: boolean;
+  onStage: (label: string) => void;
+}
+
+export interface RunOutcome {
+  sent: ScoredJob[];
+  summary: RunSummary;
+  gaps: Gap[];
+}
+
+export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOutcome> {
+  const scoreFn = deps.scoreFn ?? defaultScoreOne;
+  const sourceErrors: string[] = [];
+
+  opts.onStage("Fetching postings…");
+  const all: Job[] = [];
+  for (const source of deps.sources) {
+    try {
+      const raws = await source.fetch();
+      all.push(...raws.map((r) => normalize(r, source)));
+    } catch (error) {
+      sourceErrors.push(`${source.id}: ${(error as Error).message}`);
+    }
+  }
+
+  opts.onStage(`Filtering ${all.length} postings…`);
+  const { kept } = hardFilter(all, deps.profile);
+
+  const fresh = opts.includeSeen ? kept : deps.store.filterNew(kept);
+  const alreadySent = kept.length - fresh.length;
+
+  opts.onStage(`Screening ${fresh.length} postings…`);
+  const screened = screen(fresh, deps.inventory, deps.screenFloor ?? DEFAULT_SCREEN_FLOOR);
+  const candidates = screened.slice(0, deps.profile.maxJudge);
+
+  opts.onStage(`Scoring ${candidates.length} postings…`);
+  const scored: { job: Job; coverage: Coverage }[] = [];
+  let unscored = 0;
+  let done = 0;
+  let next = 0;
+
+  async function worker(): Promise<void> {
+    while (next < candidates.length) {
+      const candidate = candidates[next++]!;
+      const coverage = await scoreFn(deps.client, candidate.job, deps.inventory);
+      if (coverage === null) unscored += 1;
+      else scored.push({ job: candidate.job, coverage });
+      done += 1;
+      opts.onStage(`Scoring postings… ${done}/${candidates.length}`);
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(SCORE_CONCURRENCY, candidates.length) }, worker),
+  );
+
+  const { sent, belowCount } = rank(scored, deps.profile);
+
+  return {
+    sent,
+    // D-11: gaps come from everything scored, not only what cleared the bar.
+    // A posting at 10% is the richest source of "what am I missing" there is.
+    gaps: aggregateGaps(scored.map((s) => s.coverage)),
+    summary: {
+      fetched: all.length,
+      filtered: kept.length,
+      alreadySent,
+      screened: candidates.length,
+      judged: scored.length,
+      unscored,
+      below: belowCount,
+      sourceErrors,
+    },
+  };
+}
