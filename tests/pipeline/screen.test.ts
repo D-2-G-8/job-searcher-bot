@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { screen } from "../../src/pipeline/screen.ts";
 import { loadKeywords } from "../../src/keywords/loadKeywords.ts";
@@ -72,5 +73,18 @@ describe("screen", () => {
 
   it("makes no model call — the function takes no client", () => {
     expect(screen.length).toBe(3);
+  });
+
+  it("matches a keyword at the inventory's current longest length (regression: window must derive from the inventory, not a hardcoded constant)", () => {
+    const real = loadKeywords(
+      readFileSync(new URL("../../config/keywords.yaml", import.meta.url), "utf8"),
+    );
+    // "human-in-the-loop" is 4 words — the current longest keyword in
+    // config/keywords.yaml. If the phrase window were hardcoded below 4, or a
+    // future keyword grew past whatever is hardcoded, this would silently stop
+    // matching and this test would catch it.
+    const jobs = [job("s:10", "We expect a human-in-the-loop review process.")];
+    const kept = screen(jobs, real, 1);
+    expect(kept[0]?.inventoryHits).toContain("human-in-the-loop");
   });
 });
