@@ -18,26 +18,21 @@ export interface Job {
   updatedAt: string;
 }
 
-export interface Breakdown {
-  stack: number;
-  domain: number;
-  seniority: number;
-  roleType: number;
-  location: number;
-}
+export type Band = "apply" | "close" | "below";
 
-export interface Verdict {
-  score: number;
-  breakdown: Breakdown;
-  quotes: string[];
-  matchedBullets: string[];
-  missing: string;
+export interface Coverage {
+  /** The posting's required keywords, as the posting phrased them, de-duplicated. */
+  required: string[];
+  matched: { required: string; creditedTo: string }[];
+  missing: string[];
+  /** matched / required, 0-100, rounded. 0 when there are no requirements. */
+  percent: number;
 }
 
 export interface ScoredJob {
   job: Job;
-  verdict: Verdict;
-  tier: Tier;
+  coverage: Coverage;
+  band: Band;
 }
 
 export interface RunSummary {
