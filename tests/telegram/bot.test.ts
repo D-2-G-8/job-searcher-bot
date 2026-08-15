@@ -40,9 +40,14 @@ const scored: ScoredJob = {
   band: "apply",
 };
 
+const scored2: ScoredJob = {
+  ...scored,
+  job: { ...scored.job, id: "s:2", url: "https://example.com/2" },
+};
+
 const summary = {
-  fetched: 1, filtered: 1, alreadySent: 0, screened: 1,
-  judged: 1, unscored: 0, below: 0, sourceErrors: [],
+  fetched: 1, filtered: 1, alreadySent: 0, screened: 1, droppedForBudget: 0,
+  judged: 1, unscored: 0, below: 0, sourceErrors: [], modelErrors: [],
 };
 
 function harness(over: Record<string, unknown> = {}) {
@@ -75,14 +80,39 @@ describe("handleSearch", () => {
     expect(markSent).toHaveBeenCalledWith([scored.job]);
   });
 
-  it("does not record anything as sent when delivery fails", async () => {
-    const { deps, markSent } = harness({
-      sendCard: vi.fn(async () => {
-        throw new Error("Telegram unavailable");
-      }),
+  it("does not record anything as sent when delivery fails — a per-card failure is collected, not thrown", async () => {
+    const attempts: string[] = [];
+    const sendCard = vi.fn(async (text: string) => {
+      attempts.push(text);
+      if (attempts.length === 1) throw new Error("Telegram unavailable");
     });
-    await expect(handleSearch(deps as any, { includeSeen: false })).rejects.toThrow();
+    const { deps, markSent } = harness({ sendCard });
+
+    // No longer rejects: a failed card must not abort the run.
+    await handleSearch(deps as any, { includeSeen: false });
+
     expect(markSent).not.toHaveBeenCalled();
+    // The card attempt, then the summary — sent despite the card failure.
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toContain("Could not deliver 1 card");
+  });
+
+  it("delivers and marks only the cards that actually succeeded when one of several fails", async () => {
+    const sendCard = vi.fn(async (text: string) => {
+      if (text.includes(scored.job.url)) throw new Error("rate limited");
+    });
+    const { deps, markSent } = harness({
+      run: vi.fn(async () => ({ sent: [scored, scored2], summary, gaps: [] })),
+      sendCard,
+    });
+
+    await handleSearch(deps as any, { includeSeen: false });
+
+    // scored's card failed and must not be marked sent; scored2's delivered
+    // and must be — never all-or-nothing.
+    expect(markSent).toHaveBeenCalledWith([scored2.job]);
+    // card 1 (failed) + card 2 (delivered) + summary
+    expect(sendCard).toHaveBeenCalledTimes(3);
   });
 
   it("stores the run's gaps so /gaps can report them without re-running", async () => {

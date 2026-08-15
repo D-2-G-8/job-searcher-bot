@@ -2,7 +2,7 @@ import { Bot } from "grammy";
 import type { RunDeps, RunOutcome } from "../run.ts";
 import { runSearch } from "../run.ts";
 import type { Gap } from "../pipeline/gaps.ts";
-import type { Job } from "../pipeline/types.ts";
+import type { Job, ScoredJob } from "../pipeline/types.ts";
 import type { SeenStore } from "../store/seen.ts";
 import { formatCard, formatGaps, formatSummary } from "./format.ts";
 import { createProgress, type Progress } from "./progress.ts";
@@ -34,15 +34,26 @@ export async function handleSearch(
 
   deps.setGaps(gaps);
 
+  // Per-card, not all-or-nothing: a single failed `ctx.reply` must not abort
+  // the run and cost every remaining card its match. Each card's failure is
+  // collected instead, so the rest still deliver and mark as sent.
+  const delivered: ScoredJob[] = [];
+  let failedDeliveries = 0;
   for (const scored of sent) {
-    await deps.sendCard(formatCard(scored));
+    try {
+      await deps.sendCard(formatCard(scored));
+      delivered.push(scored);
+    } catch {
+      failedDeliveries += 1;
+    }
   }
-  await deps.sendCard(formatSummary(summary, sent.length));
+  await deps.sendCard(formatSummary(summary, delivered.length, failedDeliveries));
 
-  // Only after every card is delivered — a Telegram failure must not consume a
-  // match. `/search all` deliberately leaves the history untouched.
-  if (!opts.includeSeen && sent.length > 0) {
-    deps.markSent(sent.map((s) => s.job));
+  // Only the cards that actually delivered — never mark an undelivered card as
+  // sent, but never discard a delivered one either. `/search all` deliberately
+  // leaves the history untouched regardless.
+  if (!opts.includeSeen && delivered.length > 0) {
+    deps.markSent(delivered.map((s) => s.job));
   }
 }
 
