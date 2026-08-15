@@ -29,6 +29,7 @@ export function createGreenhouseSource(opts: GreenhouseOptions): JobSource {
   return {
     id: opts.id,
     company: opts.company,
+    escapeDepth: 2,
     async fetch(): Promise<RawJob[]> {
       const response = await doFetch(url);
       if (!response.ok) {

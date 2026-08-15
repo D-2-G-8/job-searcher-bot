@@ -25,20 +25,26 @@ function decodeEntities(input: string): string {
     .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)));
 }
 
-export function htmlToText(html: string): string {
-  // Two decode passes: Greenhouse double-escapes, so "&lt;p&gt;" must first
-  // become "<p>" before tag-stripping can see it as a tag.
-  const once = decodeEntities(html);
-  const twice = decodeEntities(once);
-  return twice
+export function htmlToText(html: string, escapeDepth: 1 | 2): string {
+  // Peel any escaping ABOVE the markup layer, so tags become tags.
+  let working = html;
+  for (let i = 1; i < escapeDepth; i += 1) working = decodeEntities(working);
+
+  // Strip the markup while entities that merely LOOK like tags are still
+  // encoded — this is what keeps "&lt;int&gt;" out of the tag stripper's reach.
+  working = working
     .replace(/<\s*(br|\/p|\/div|\/li|\/h[1-6])\s*\/?>/gi, " ")
-    .replace(/<[^>]*>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/<[^>]*>/g, " ");
+
+  // Now decode what was always meant to be text.
+  return decodeEntities(working).replace(/\s+/g, " ").trim();
 }
 
-export function normalize(raw: RawJob, source: { id: string; company: string }): Job {
-  const text = htmlToText(raw.contentHtml);
+export function normalize(
+  raw: RawJob,
+  source: { id: string; company: string; escapeDepth: 1 | 2 },
+): Job {
+  const text = htmlToText(raw.contentHtml, source.escapeDepth);
   return {
     id: `${source.id}:${raw.id}`,
     sourceId: source.id,

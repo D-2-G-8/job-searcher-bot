@@ -43,7 +43,7 @@ export interface RunSummary {
   screened: number;
   /** How many of `screened` were already scored against the current inventory fingerprint. */
   alreadyScored: number;
-  /** How many of `screened` were dropped for the per-run budget cap rather than scored. */
+  /** How many of `eligible` (screened minus already-scored) were dropped for the per-run budget cap rather than scored. */
   droppedForBudget: number;
   judged: number;
   unscored: number;

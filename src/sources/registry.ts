@@ -1,5 +1,6 @@
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { createAshbySource } from "./ashby.ts";
 import { createGreenhouseSource } from "./greenhouse.ts";
 import type { JobSource } from "./types.ts";
 
@@ -8,7 +9,7 @@ const schema = z.object({
     z.object({
       id: z.string().min(1),
       company: z.string().min(1),
-      type: z.literal("greenhouse"),
+      type: z.enum(["greenhouse", "ashby"]),
       board: z.string().min(1),
     }),
   ),
@@ -23,7 +24,12 @@ export function loadSources(sourcesYaml: string, fetchFn?: typeof fetch): JobSou
         .join("; ")}`,
     );
   }
-  return parsed.data.sources.map((s) =>
-    createGreenhouseSource({ id: s.id, company: s.company, board: s.board, fetchFn }),
-  );
+  return parsed.data.sources.map((s) => {
+    switch (s.type) {
+      case "greenhouse":
+        return createGreenhouseSource({ id: s.id, company: s.company, board: s.board, fetchFn });
+      case "ashby":
+        return createAshbySource({ id: s.id, company: s.company, board: s.board, fetchFn });
+    }
+  });
 }

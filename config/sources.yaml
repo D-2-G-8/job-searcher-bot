@@ -1,5 +1,23 @@
+# Probed 2026-08-15: the career pages at openai.com, harvey.ai, elevenlabs.io,
+# scale.com and others are storefronts over these two APIs. Slugs verified live.
 sources:
-  - id: anthropic
-    company: Anthropic
-    type: greenhouse
-    board: anthropic
+  - { id: anthropic,  company: Anthropic,       type: greenhouse, board: anthropic }
+  - { id: scale,      company: Scale AI,        type: greenhouse, board: scaleai }
+  - { id: feedzai,    company: Feedzai,         type: greenhouse, board: feedzai }
+  - { id: openai,     company: OpenAI,          type: ashby, board: openai }
+  - { id: harvey,     company: Harvey,          type: ashby, board: harvey }
+  - { id: elevenlabs, company: ElevenLabs,      type: ashby, board: elevenlabs }
+  - { id: mistral,    company: Mistral AI,      type: ashby, board: mistral.ai }
+  - { id: decagon,    company: Decagon,         type: ashby, board: decagon }
+  - { id: perplexity, company: Perplexity,      type: ashby, board: perplexity }
+  - { id: cognition,  company: Cognition,       type: ashby, board: cognition }
+  - { id: mercor,     company: Mercor,          type: ashby, board: mercor }
+  - { id: synthesia,  company: Synthesia,       type: ashby, board: synthesia }
+  - { id: dualentry,  company: DualEntry,       type: ashby, board: dualentry }
+  - { id: reedsy,     company: Reedsy,          type: ashby, board: reedsy }
+  - { id: mazehq,     company: Maze,            type: ashby, board: mazehq }
+  - { id: starbridge, company: Starbridge,      type: ashby, board: starbridge }
+  - { id: paires,     company: Paires,          type: ashby, board: paires }
+  - { id: euphoric,   company: Euphoric,        type: ashby, board: euphoric }
+  - { id: mechanize,  company: Mechanize,       type: ashby, board: mechanize }
+  - { id: idler,      company: Idler,           type: ashby, board: idler }

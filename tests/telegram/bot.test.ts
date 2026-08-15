@@ -261,7 +261,7 @@ aliases: {}
       allowedChatId: 5,
       store,
       runDeps: {
-        sources: [{ id: "s", company: "Acme", fetch: async () => [rawJob("1")] }],
+        sources: [{ id: "s", company: "Acme", escapeDepth: 2, fetch: async () => [rawJob("1")] }],
         profile: profileOverride ?? fakeProfile(),
         inventory,
         store,

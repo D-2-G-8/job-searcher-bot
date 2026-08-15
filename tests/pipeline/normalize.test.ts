@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { normalize } from "../../src/pipeline/normalize.ts";
+import { htmlToText, normalize } from "../../src/pipeline/normalize.ts";
 
-const source = { id: "anthropic", company: "Anthropic" };
+const source = { id: "anthropic", company: "Anthropic", escapeDepth: 2 as const };
 
 const raw = {
   id: "5101378008",
@@ -69,5 +69,33 @@ describe("normalize", () => {
       const undecodedEntity = /&(?:[a-z]+|#(?:\d+|x[0-9a-f]+));/i.exec(job.text);
       expect(undecodedEntity).toBeNull();
     }
+  });
+});
+
+describe("htmlToText escaping depth", () => {
+  it("strips double-escaped Greenhouse markup at depth 2", () => {
+    expect(htmlToText("&lt;p&gt;Build&amp;nbsp;pipelines.&lt;/p&gt;", 2)).toBe("Build pipelines.");
+  });
+
+  it("strips single-escaped Ashby markup at depth 1", () => {
+    expect(htmlToText("<p>Build&nbsp;pipelines.</p>", 1)).toBe("Build pipelines.");
+  });
+
+  it("keeps code-like text that only LOOKS like a tag, at depth 1", () => {
+    expect(htmlToText("<p>Use &lt;div&gt; in your HTML.</p>", 1)).toBe("Use <div> in your HTML.");
+  });
+
+  it("keeps code-like text that only LOOKS like a tag, at depth 2", () => {
+    expect(htmlToText("&lt;p&gt;Use &amp;lt;div&amp;gt; here.&lt;/p&gt;", 2)).toBe("Use <div> here.");
+  });
+
+  it("keeps generics intact rather than eating them as tags", () => {
+    expect(htmlToText("<p>Experience with vector&lt;int&gt; templates.</p>", 1)).toBe(
+      "Experience with vector<int> templates.",
+    );
+  });
+
+  it("still decodes the entities the table covers", () => {
+    expect(htmlToText("<p>A&mdash;B &amp; C</p>", 1)).toBe("A—B & C");
   });
 });
