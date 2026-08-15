@@ -1,3 +1,4 @@
+import type { Gap } from "../pipeline/gaps.ts";
 import type { LocationTag, RunSummary, ScoredJob } from "../pipeline/types.ts";
 
 export function formatLocationTags(tags: LocationTag[]): string {
@@ -51,5 +52,36 @@ export function formatSummary(summary: RunSummary, sentCount: number): string {
   if (summary.sourceErrors.length > 0) {
     lines.push(`Source failures: ${summary.sourceErrors.join("; ")}`);
   }
+  return lines.join("\n");
+}
+
+/**
+ * Spec D-11. This is the owner's to-do list: the keywords postings kept asking
+ * for that her resume does not claim. Adding a term here to `keywords.yaml` is
+ * only honest if she also adds the experience to her resume — the inventory is a
+ * claim about the resume, not a wish list — so the wording says so.
+ */
+export function formatGaps(gaps: Gap[], limit: number): string {
+  if (gaps.length === 0) {
+    return "No gaps in the last run — every requirement scored was covered.";
+  }
+
+  const shown = gaps.slice(0, limit);
+  const lines = [
+    "Most-demanded keywords your resume does not claim:",
+    "",
+    ...shown.map((g) => `${g.postings} postings · ${g.keyword}`),
+  ];
+
+  if (gaps.length > shown.length) {
+    lines.push("", `…and ${gaps.length - shown.length} more.`);
+  }
+
+  lines.push(
+    "",
+    "Add one to config/keywords.yaml only if it is genuinely in your resume — " +
+      "the inventory is a claim about the resume, and an interview will test it.",
+  );
+
   return lines.join("\n");
 }
