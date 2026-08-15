@@ -7,7 +7,9 @@ export interface ExperienceBullet {
 }
 
 export interface Profile {
+  /** Nothing in the pipeline reads this today — kept for a future scoring stage. */
   bullets: ExperienceBullet[];
+  /** Nothing in the pipeline reads this today — kept for a future scoring stage. */
   target: string;
   stopWords: string[];
   excludedDepartments: string[];

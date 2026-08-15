@@ -6,6 +6,9 @@ const USA =
   /\b(United States|USA|CA|NY|WA|DC|TX|MA|IL|CO|GA|DE|San Francisco|New York|Seattle|Washington|Austin|Boston)\b/;
 const EUROPE_ONSITE =
   /\b(London|Dublin|Z(ü|u)rich|Munich|Berlin|Paris|Amsterdam|Madrid|Barcelona|Warsaw|UK|IE|CH|FR|NL|Germany|Ireland|Switzerland|France|Netherlands|Spain|Poland)\b/;
+// Case sensitivity here is load-bearing, not an oversight: adding an `i` flag
+// would make the two-letter codes (DE, CH, ...) match lowercase substrings of
+// ordinary words, e.g. `\bDE\b` case-insensitively matching "de" in "Rio de Janeiro".
 
 export function classifyLocation(location: string): LocationTag[] {
   const tags = new Set<LocationTag>();

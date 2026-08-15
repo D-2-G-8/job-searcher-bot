@@ -41,7 +41,6 @@ export function loadKeywords(keywordsYaml: string): KeywordInventory {
   const canonicalIndex = new Map<string, string>();
   for (const keyword of all) canonicalIndex.set(canonical(keyword), keyword);
 
-  const aliasMap = new Map<string, string>();
   for (const [alias, target] of Object.entries(aliases)) {
     // An alias pointing at a keyword the inventory does not hold would credit
     // coverage the resume never claimed. Fail loudly instead.
@@ -67,9 +66,8 @@ export function loadKeywords(keywordsYaml: string): KeywordInventory {
       );
     }
 
-    aliasMap.set(alias, resolved);
     canonicalIndex.set(canonicalAlias, resolved);
   }
 
-  return { clusters, all, aliases: aliasMap, canonicalIndex };
+  return { clusters, all, canonicalIndex };
 }

@@ -8,8 +8,11 @@ export interface FilterResult {
 
 /**
  * Excludes only KINDS OF WORK the owner has opted out of — never a skill.
- * A tool or language the owner knows less well is scored down by the rubric
- * (spec D-7); adding a proficiency check here would silently hide postings.
+ * A tool or language the owner's resume does not claim is simply a keyword
+ * that lowers the coverage percentage and shows up in the missing list
+ * (spec D-7, as amended for keyword coverage); it is not grounds to drop the
+ * posting. Filtering on it here would hide postings on grounds nobody chose —
+ * the same failure D-3 and D-7 both exist to prevent.
  */
 export function hardFilter(jobs: Job[], profile: Profile): FilterResult {
   const kept: Job[] = [];

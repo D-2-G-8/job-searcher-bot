@@ -11,6 +11,7 @@ export interface Job {
   locationTags: LocationTag[];
   url: string;
   text: string;
+  /** Spec D-5. Computed and stored, but nothing downstream reads it yet — see detectLanguage.ts. */
   language: Lang;
   departments: string[];
   updatedAt: string;

@@ -51,7 +51,7 @@ describe("hardFilter", () => {
     expect(result.dropped[0]?.reason).toBe("stop-word: engineering manager");
   });
 
-  it("never drops a posting for a low-proficiency skill (D-7)", () => {
+  it("never drops a posting for a skill the resume does not claim (D-7)", () => {
     const jobs = [
       job({ id: "s:5", title: "Staff Engineer", text: "Strong proficiency in Python and Rust." }),
     ];

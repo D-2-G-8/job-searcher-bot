@@ -1,4 +1,5 @@
-# What the owner is looking for. Free text — it reaches the judge prompt verbatim.
+# What the owner is looking for. Free text. Currently unused by the pipeline —
+# retained for a future scoring stage that reads it.
 target: >-
   Senior or Staff individual-contributor full-stack engineering with an AI
   component: LLM-powered tooling, agents, evals, RAG, or developer platforms.
