@@ -16,6 +16,7 @@ const boardSchema = z.object({
         .optional(),
       isListed: z.boolean().nullable().optional(),
       isRemote: z.boolean().nullable().optional(),
+      workplaceType: z.string().nullable().optional(),
       jobUrl: z.string().nullable().optional(),
       applyUrl: z.string().nullable().optional(),
       descriptionHtml: z.string().nullable().optional(),
@@ -54,10 +55,20 @@ export function createAshbySource(opts: AshbyOptions): JobSource {
       return parsed.data.jobs
         .filter((job) => job.isListed !== false)
         .map((job) => {
+          // The employer's own `workplaceType` is the authority on
+          // remote/hybrid — `isRemote` alone over-fires: Ashby sets it true
+          // for Hybrid roles too, which blindly appending "Remote" would
+          // mislabel as fully remote. `isRemote` is only consulted when
+          // `workplaceType` is missing entirely.
+          let workplaceTag: string | null = null;
+          if (job.workplaceType === "Remote") workplaceTag = "Remote";
+          else if (job.workplaceType === "Hybrid") workplaceTag = "Hybrid";
+          else if (job.workplaceType == null && job.isRemote === true) workplaceTag = "Remote";
+
           const location = [
             job.location ?? "",
             ...(job.secondaryLocations ?? []).map((l) => l.location),
-            ...(job.isRemote ? ["Remote"] : []),
+            ...(workplaceTag ? [workplaceTag] : []),
           ]
             .filter((part) => part !== "")
             .join(" | ");

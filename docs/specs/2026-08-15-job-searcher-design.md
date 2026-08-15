@@ -569,3 +569,42 @@ to gaps.
 posting vocabulary she is targeting, using the matching column of her experience
 table — Russian bullets for a Russian-language resume, English for English. Until
 now D-5 was implemented and consumed by nothing; this is its first real consumer.
+
+---
+
+# AMENDMENT 4 — twenty sources across two adapters
+
+Date: 2026-08-16
+Amends: Scope (line 19: "One source: Anthropic's job board") and the deferred
+item "More sources" (line 251: "only the Anthropic adapter is implemented")
+
+## Why this amendment exists
+
+The MVP shipped with a single Greenhouse source. The owner supplied a list of
+twenty-two target companies' career pages. Probing them live found that they
+are storefronts over two ATS platforms, not twenty-two bespoke sites: three
+(Anthropic, Scale AI, Feedzai) are Greenhouse, and seventeen (OpenAI, Harvey,
+ElevenLabs, Mistral AI, Decagon, Perplexity, Cognition, Mercor, Synthesia,
+DualEntry, Reedsy, Maze, Starbridge, Paires, Euphoric, Mechanize, Idler) are
+Ashby. `config/sources.yaml` now configures all twenty; `src/sources/ashby.ts`
+is the new adapter.
+
+Two of the owner's twenty-two requested pages do not resolve to either
+platform and are **deferred by the owner's explicit choice**, not by default:
+Personio (interactiveai's board — 5 jobs) and Sword Health (a JS-rendered
+career page whose underlying API platform could not be determined from the
+page alone). Both stay out of scope until the owner asks for them by name.
+
+## Decisions
+
+**D-6 is satisfied differently on Ashby than on Greenhouse.** Ashby's job
+object carries no `updatedAt`-shaped field, only `publishedAt`, which does not
+move when an already-posted role is edited. Handing D-6's dedup key a
+timestamp that never changes on edit would silently break the "a re-posted or
+edited role returns" guarantee across seventeen of the twenty sources. The
+Ashby adapter instead derives `updatedAt` as a short hash of the posting's
+title, location, and description HTML: it changes exactly when the posting's
+content changes, which is what D-6's dedup key actually needs — a value that
+moves on edit, not a timestamp specifically. An Ashby posting therefore
+resurfaces in `/search` when its content changes, not when a clock moves;
+Greenhouse postings continue to resurface on `updated_at` as before.

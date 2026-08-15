@@ -36,7 +36,12 @@ function raw(id: string, over: Partial<RawJob> = {}): RawJob {
   };
 }
 
-const sourceOf = (jobs: RawJob[]) => ({ id: "s", company: "Anthropic", fetch: async () => jobs });
+const sourceOf = (jobs: RawJob[]) => ({
+  id: "s",
+  company: "Anthropic",
+  escapeDepth: 2 as const,
+  fetch: async () => jobs,
+});
 
 function coverage(percent: number, missing: string[] = []): Coverage {
   return { required: ["x"], matched: [], missing, percent };

@@ -98,4 +98,12 @@ describe("htmlToText escaping depth", () => {
   it("still decodes the entities the table covers", () => {
     expect(htmlToText("<p>A&mdash;B &amp; C</p>", 1)).toBe("A—B & C");
   });
+
+  it("throws rather than silently treating a missing depth as 1", () => {
+    expect(() => htmlToText("<p>x</p>", undefined as unknown as 1 | 2)).toThrow(/escapeDepth/i);
+  });
+
+  it("throws on any depth other than 1 or 2", () => {
+    expect(() => htmlToText("<p>x</p>", 3 as unknown as 1 | 2)).toThrow(/escapeDepth/i);
+  });
 });

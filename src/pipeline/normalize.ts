@@ -26,6 +26,13 @@ function decodeEntities(input: string): string {
 }
 
 export function htmlToText(html: string, escapeDepth: 1 | 2): string {
+  if (escapeDepth !== 1 && escapeDepth !== 2) {
+    // A `for (let i = 1; i < escapeDepth; ...)` loop treats `undefined` (and
+    // anything else that isn't 1 or 2) as if it were depth 1 — silently
+    // returning raw, undecoded markup as posting text instead of failing
+    // loudly. Every source must declare its depth explicitly.
+    throw new Error(`htmlToText: escapeDepth must be 1 or 2, got ${JSON.stringify(escapeDepth)}`);
+  }
   // Peel any escaping ABOVE the markup layer, so tags become tags.
   let working = html;
   for (let i = 1; i < escapeDepth; i += 1) working = decodeEntities(working);
