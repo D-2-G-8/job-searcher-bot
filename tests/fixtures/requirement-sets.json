@@ -1,0 +1,6 @@
+{
+  "People Products": ["Fullstack", "product engineer", "tech lead", "LLM-native", "end-to-end", "architectural decisions", "production", "HR"],
+  "Backend": ["backend engineer", "tech lead", "distributed systems", "API design", "cloud infrastructure", "mentorship", "B2B products"],
+  "Claude Code": ["AI-assisted coding", "dev tools", "React development", "prompt engineering", "full stack developer", "LLMs", "user experience engineering"],
+  "Full-stack": ["SDKs", "observability", "developer experience", "agentic development", "platform fundamentals", "TypeScript", "API"]
+}
