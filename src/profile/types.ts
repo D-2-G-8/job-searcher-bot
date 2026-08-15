@@ -16,4 +16,6 @@ export interface Profile {
   thresholds: { apply: number; close: number };
   topN: number;
   maxJudge: number;
+  /** Which language resume-wording suggestions are written in (spec D-5). */
+  language: Lang;
 }

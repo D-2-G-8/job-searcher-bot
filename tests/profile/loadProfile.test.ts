@@ -27,4 +27,14 @@ describe("loadProfile", () => {
     const bad = yaml.replace("close: 80", "close: 99");
     expect(() => loadProfile(aboutMe, bad)).toThrow(/threshold/i);
   });
+
+  it("reads the configured language and defaults to English when absent (D-5)", () => {
+    expect(loadProfile(aboutMe, yaml).language).toBe("en");
+
+    const russian = yaml.replace("language: en", "language: ru");
+    expect(loadProfile(aboutMe, russian).language).toBe("ru");
+
+    const noLanguage = yaml.replace(/language:\s*\w+\n?/, "");
+    expect(loadProfile(aboutMe, noLanguage).language).toBe("en");
+  });
 });

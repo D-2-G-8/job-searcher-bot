@@ -28,6 +28,7 @@ const base: Profile = {
   thresholds: { apply: 95, close: 80 },
   topN: 10,
   maxJudge: 30,
+  language: "en",
 };
 
 describe("hardFilter", () => {

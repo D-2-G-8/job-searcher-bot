@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { runSearch } from "../src/run.ts";
 import { openSeenStore } from "../src/store/seen.ts";
-import { loadKeywords } from "../src/keywords/loadKeywords.ts";
+import { inventoryFingerprint, loadKeywords } from "../src/keywords/loadKeywords.ts";
 import type { Coverage } from "../src/pipeline/types.ts";
 import type { Profile } from "../src/profile/types.ts";
 import type { RawJob } from "../src/sources/types.ts";
@@ -189,5 +189,51 @@ describe("runSearch", () => {
     const labels: string[] = [];
     await runSearch(deps() as any, { includeSeen: false, onStage: (l) => labels.push(l) });
     expect(labels.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("skips postings already scored against the same inventory", async () => {
+    const d = deps() as any;
+    const fp = inventoryFingerprint(inventory);
+    d.store.markScored([{ id: "s:1", updatedAt: "2026-08-01T00:00:00Z" }], fp);
+    const { summary } = await runSearch(d, opts);
+    expect(summary.alreadyScored).toBe(1);
+    expect(summary.judged).toBe(1);
+  });
+
+  it("marks a below-band posting as scored so the next run moves past it", async () => {
+    const d = deps({ scoreFn: async () => coverage(10, ["Rust"]) }) as any;
+    await runSearch(d, opts);
+    expect(d.store.scoredCount()).toBe(2);
+  });
+
+  it("does NOT mark a posting whose scoring returned null", async () => {
+    const d = deps({ scoreFn: async () => null }) as any;
+    await runSearch(d, opts);
+    expect(d.store.scoredCount()).toBe(0);
+  });
+
+  it("re-opens every posting when the inventory fingerprint changes", async () => {
+    const d = deps() as any;
+    await runSearch(d, opts);
+    expect(d.store.scoredCount()).toBe(2);
+
+    const biggerInventory = loadKeywords(`
+clusters:
+  - name: core
+    keywords: [Kafka, PostgreSQL, Node.js, React, TypeScript, Rust]
+aliases: {}
+`);
+    const { summary } = await runSearch({ ...d, inventory: biggerInventory }, opts);
+    expect(summary.alreadyScored).toBe(0);
+  });
+
+  it("/search all ignores both the sent and the scored record", async () => {
+    const d = deps() as any;
+    d.store.markSent([{ id: "s:1", updatedAt: "2026-08-01T00:00:00Z" }]);
+    const fp = inventoryFingerprint(inventory);
+    d.store.markScored([{ id: "s:2", updatedAt: "2026-08-01T00:00:00Z" }], fp);
+    const { sent, summary } = await runSearch(d, { ...opts, includeSeen: true });
+    expect(sent.map((s) => s.job.id)).toEqual(["s:1", "s:2"]);
+    expect(summary.alreadyScored).toBe(0);
   });
 });

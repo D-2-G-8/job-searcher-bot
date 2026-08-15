@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { handleGaps, handleSearch, isAllowed } from "../../src/telegram/bot.ts";
+import { createBot, handleGaps, handleSearch, isAllowed } from "../../src/telegram/bot.ts";
 import { formatGaps } from "../../src/telegram/format.ts";
+import { loadKeywords } from "../../src/keywords/loadKeywords.ts";
+import { openSeenStore } from "../../src/store/seen.ts";
 import type { ScoredJob } from "../../src/pipeline/types.ts";
 import type { Suggestion } from "../../src/pipeline/suggest.ts";
 
@@ -209,5 +211,148 @@ describe("handleGaps", () => {
     await handleGaps(deps as any);
     expect(suggest).not.toHaveBeenCalled();
     expect(sendCard).toHaveBeenCalledTimes(1);
+  });
+});
+
+// createBot wires real grammy commands together — these tests drive the bot
+// through `handleUpdate` with the Telegram API intercepted at the transport
+// layer (grammy's `api.config.use`), so no network call happens and the
+// actual command wiring is what's under test, not a mock of it.
+describe("createBot", () => {
+  const inventory = loadKeywords(`
+clusters:
+  - name: core
+    keywords: [Kafka]
+aliases: {}
+`);
+
+  function fakeProfile(language: "en" | "ru" = "en") {
+    return {
+      bullets: [{ company: "Acme", en: "Built Kafka pipelines.", ru: "Строил пайплайны Kafka." }],
+      target: "t",
+      stopWords: [],
+      excludedDepartments: [],
+      thresholds: { apply: 95, close: 80 },
+      topN: 10,
+      maxJudge: 30,
+      language,
+    } as any;
+  }
+
+  function rawJob(id: string) {
+    return {
+      id,
+      title: `Role ${id}`,
+      location: "Remote",
+      url: `https://example.com/${id}`,
+      contentHtml: "<p>Kafka</p>",
+      departments: [],
+      updatedAt: "2026-08-01T00:00:00Z",
+    };
+  }
+
+  function harnessBot(profileOverride?: ReturnType<typeof fakeProfile>) {
+    const parse = vi
+      .fn()
+      .mockResolvedValue({ parsed_output: { suggestions: [] }, stop_reason: "stop" });
+    const store = openSeenStore(":memory:");
+    const bot = createBot({
+      token: "123:FAKE",
+      allowedChatId: 5,
+      store,
+      runDeps: {
+        sources: [{ id: "s", company: "Acme", fetch: async () => [rawJob("1")] }],
+        profile: profileOverride ?? fakeProfile(),
+        inventory,
+        store,
+        client: { messages: { parse } } as any,
+        screenFloor: 0,
+        scoreFn: async () => ({ required: ["x"], matched: [], missing: ["Rust"], percent: 10 }),
+      },
+    });
+
+    const calls: { method: string; payload: Record<string, unknown> }[] = [];
+    bot.api.config.use((prev, method, payload, signal) => {
+      calls.push({ method, payload: payload as Record<string, unknown> });
+      if (method === "getMe") {
+        return Promise.resolve({
+          ok: true,
+          result: { id: 1, is_bot: true, first_name: "t", username: "t_bot" },
+        }) as any;
+      }
+      if (method === "sendMessage" || method === "editMessageText") {
+        return Promise.resolve({
+          ok: true,
+          result: {
+            message_id: calls.length,
+            date: 0,
+            chat: { id: (payload as any).chat_id, type: "private" },
+            text: (payload as any).text ?? "",
+          },
+        }) as any;
+      }
+      return prev(method, payload, signal);
+    });
+
+    return { bot, calls, store, parse };
+  }
+
+  async function send(bot: ReturnType<typeof createBot>, text: string) {
+    await bot.init();
+    await bot.handleUpdate({
+      update_id: Math.floor(Math.random() * 1e9),
+      message: {
+        message_id: 1,
+        date: 0,
+        chat: { id: 5, type: "private", first_name: "u" },
+        from: { id: 5, is_bot: false, first_name: "u" },
+        text,
+        entities: text.startsWith("/")
+          ? [{ type: "bot_command", offset: 0, length: (text.split(" ")[0] ?? text).length }]
+          : undefined,
+      },
+    });
+  }
+
+  const replies = (calls: { method: string; payload: Record<string, unknown> }[]) =>
+    calls.filter((c) => c.method === "sendMessage").map((c) => c.payload.text as string);
+
+  it("/status reports both the sent count and the scored count", async () => {
+    const { bot, calls, store } = harnessBot();
+    store.markSent([{ id: "s:1", updatedAt: "2026-08-01T00:00:00Z" }] as any);
+    store.markScored([{ id: "s:2", updatedAt: "2026-08-01T00:00:00Z" }] as any, "fp");
+    await send(bot, "/status");
+    expect(replies(calls)[0]).toContain("sent: 1");
+    expect(replies(calls)[0]).toContain("scored: 1");
+    store.close();
+  });
+
+  it("/reset clears both records and says so", async () => {
+    const { bot, calls, store } = harnessBot();
+    store.markSent([{ id: "s:1", updatedAt: "2026-08-01T00:00:00Z" }] as any);
+    store.markScored([{ id: "s:2", updatedAt: "2026-08-01T00:00:00Z" }] as any, "fp");
+    await send(bot, "/reset");
+    expect(replies(calls)[0]).toContain("unscored");
+    expect(store.count()).toBe(0);
+    expect(store.scoredCount()).toBe(0);
+    store.close();
+  });
+
+  it("uses the profile's configured language for /gaps suggestions (D-5)", async () => {
+    const { bot, store, parse } = harnessBot(fakeProfile("ru"));
+    await send(bot, "/search");
+    await send(bot, "/gaps");
+    const prompt = parse.mock.calls.at(-1)![0].messages[0].content as string;
+    expect(prompt).toContain("Russian");
+    store.close();
+  });
+
+  it("defaults to English wording when the profile says en", async () => {
+    const { bot, store, parse } = harnessBot(fakeProfile("en"));
+    await send(bot, "/search");
+    await send(bot, "/gaps");
+    const prompt = parse.mock.calls.at(-1)![0].messages[0].content as string;
+    expect(prompt).toContain("English");
+    store.close();
   });
 });

@@ -47,7 +47,7 @@ export function formatSummary(
   failedDeliveries = 0,
 ): string {
   const screenedLine =
-    `Screened to ${summary.screened}` +
+    `Screened to ${summary.screened} (${summary.alreadyScored} already scored)` +
     (summary.droppedForBudget > 0
       ? ` (${summary.droppedForBudget} dropped for budget — raise maxJudge to see them)`
       : "") +

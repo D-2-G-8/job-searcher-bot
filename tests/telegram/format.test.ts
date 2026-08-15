@@ -111,6 +111,7 @@ describe("formatSummary", () => {
     filtered: 249,
     alreadySent: 12,
     screened: 30,
+    alreadyScored: 0,
     droppedForBudget: 0,
     judged: 28,
     unscored: 2,
@@ -126,6 +127,11 @@ describe("formatSummary", () => {
     expect(text).toContain("below the bar: 18");
     expect(text).toContain("not scored: 2");
     expect(text).toContain("sent: 10");
+  });
+
+  it("reports how many postings were already scored against the current inventory, so the owner can see a run advance", () => {
+    const text = formatSummary({ ...summary, alreadyScored: 175 }, 10);
+    expect(text).toContain("175 already scored");
   });
 
   it("names a failed source instead of hiding it", () => {

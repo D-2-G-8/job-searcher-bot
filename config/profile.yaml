@@ -23,3 +23,7 @@ thresholds:
 
 topN: 10
 maxJudge: 30
+
+# Which column of about-me.md the resume-wording suggestions draw on, and the
+# language they are written in (spec D-5). "en" or "ru".
+language: en

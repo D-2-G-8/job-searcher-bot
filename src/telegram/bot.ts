@@ -4,7 +4,6 @@ import { runSearch } from "../run.ts";
 import type { Gap } from "../pipeline/gaps.ts";
 import { suggestForGaps, type Suggestion } from "../pipeline/suggest.ts";
 import type { Job, ScoredJob } from "../pipeline/types.ts";
-import type { Lang } from "../profile/types.ts";
 import type { SeenStore } from "../store/seen.ts";
 import { formatCard, formatGaps, formatSuggestions, formatSummary } from "./format.ts";
 import { createProgress, type Progress } from "./progress.ts";
@@ -108,17 +107,10 @@ const HELP = [
   "/search — score new postings and send the matches",
   "/search all — send the current top matches, ignoring history",
   "/gaps — keywords postings demanded that your resume does not claim",
-  "/status — how many postings have been sent so far",
-  "/reset — clear the history so everything counts as new",
+  "/status — how many postings have been sent, and how many scored, so far",
+  "/reset — clear the history so everything counts as new and unscored",
   "/help — this list",
 ].join("\n");
-
-// No config field carries a target language for suggestion wording today —
-// `profile.target` is free text about the role, not a language tag, and
-// `config/profile.yaml` has nothing else that names one. Default to English:
-// it is the language `about-me.md`'s `en` column and every posting this bot
-// scores are already written in.
-const SUGGESTION_LANGUAGE: Lang = "en";
 
 export function createBot(deps: BotDeps): Bot {
   const bot = new Bot(deps.token);
@@ -136,11 +128,16 @@ export function createBot(deps: BotDeps): Bot {
 
   bot.command("help", (ctx) => ctx.reply(HELP));
   bot.command("status", (ctx) =>
-    ctx.reply(`Postings recorded as sent: ${deps.store.count()}`),
+    ctx.reply(
+      `Postings recorded as sent: ${deps.store.count()} · ` +
+        `scored: ${deps.store.scoredCount()}`,
+    ),
   );
   bot.command("reset", (ctx) => {
     deps.store.reset();
-    return ctx.reply("History cleared — every posting counts as new again.");
+    return ctx.reply(
+      "History cleared — every posting counts as new and unscored again.",
+    );
   });
   bot.command("gaps", async (ctx) => {
     // Same guard as /search (D-16): two concurrent /gaps must not both fire a
@@ -154,7 +151,12 @@ export function createBot(deps: BotDeps): Bot {
       await handleGaps({
         gaps: lastGaps,
         suggest: (gaps) =>
-          suggestForGaps(deps.runDeps.client, gaps, deps.runDeps.profile.bullets, SUGGESTION_LANGUAGE),
+          suggestForGaps(
+            deps.runDeps.client,
+            gaps,
+            deps.runDeps.profile.bullets,
+            deps.runDeps.profile.language,
+          ),
         sendCard: async (text) => {
           await ctx.reply(text, { link_preview_options: { is_disabled: true } });
         },

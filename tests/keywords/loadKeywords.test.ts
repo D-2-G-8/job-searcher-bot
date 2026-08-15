@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadKeywords } from "../../src/keywords/loadKeywords.ts";
+import { inventoryFingerprint, loadKeywords } from "../../src/keywords/loadKeywords.ts";
 
 const real = readFileSync(new URL("../../config/keywords.yaml", import.meta.url), "utf8");
 
@@ -56,5 +56,54 @@ aliases:
     expect(() => loadKeywords(bad)).toThrow(/hijack/);
     expect(() => loadKeywords(bad)).toThrow(/Kafka/);
     expect(() => loadKeywords(bad)).toThrow(/PostgreSQL/);
+  });
+});
+
+describe("inventoryFingerprint", () => {
+  it("is deterministic for the same inventory", () => {
+    const inv = loadKeywords(real);
+    expect(inventoryFingerprint(inv)).toBe(inventoryFingerprint(loadKeywords(real)));
+  });
+
+  it("is unchanged by a comment or whitespace edit to the source file", () => {
+    const commented = `# just a comment, changes nothing\n\n${real}\n\n# trailing comment too\n`;
+    expect(inventoryFingerprint(loadKeywords(commented))).toBe(inventoryFingerprint(loadKeywords(real)));
+  });
+
+  it("changes when a keyword is added", () => {
+    const withExtra = `
+clusters:
+  - name: core
+    keywords: [Kafka, PostgreSQL]
+aliases: {}
+`;
+    const original = `
+clusters:
+  - name: core
+    keywords: [Kafka]
+aliases: {}
+`;
+    expect(inventoryFingerprint(loadKeywords(withExtra))).not.toBe(
+      inventoryFingerprint(loadKeywords(original)),
+    );
+  });
+
+  it("changes when an alias is added", () => {
+    const withoutAlias = `
+clusters:
+  - name: core
+    keywords: [Kafka]
+aliases: {}
+`;
+    const withAlias = `
+clusters:
+  - name: core
+    keywords: [Kafka]
+aliases:
+  kafka-streams: Kafka
+`;
+    expect(inventoryFingerprint(loadKeywords(withAlias))).not.toBe(
+      inventoryFingerprint(loadKeywords(withoutAlias)),
+    );
   });
 });

@@ -14,6 +14,7 @@ const configSchema = z
     }),
     topN: z.number().int().positive(),
     maxJudge: z.number().int().positive(),
+    language: z.enum(["en", "ru"]).default("en"),
   })
   .refine((c) => c.thresholds.close <= c.thresholds.apply, {
     message: "thresholds.close must not exceed thresholds.apply",

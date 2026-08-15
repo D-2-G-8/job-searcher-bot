@@ -41,6 +41,8 @@ export interface RunSummary {
   alreadySent: number;
   /** How many postings passed the vocabulary screen (D-10), before the budget cap. */
   screened: number;
+  /** How many of `screened` were already scored against the current inventory fingerprint. */
+  alreadyScored: number;
   /** How many of `screened` were dropped for the per-run budget cap rather than scored. */
   droppedForBudget: number;
   judged: number;

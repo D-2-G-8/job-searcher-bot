@@ -4,6 +4,7 @@ import { rank } from "./pipeline/rank.ts";
 import { screen } from "./pipeline/screen.ts";
 import { scoreOne as defaultScoreOne } from "./pipeline/score.ts";
 import { aggregateGaps, type Gap } from "./pipeline/gaps.ts";
+import { inventoryFingerprint } from "./keywords/loadKeywords.ts";
 import type { MessagesClient } from "./pipeline/extract.ts";
 import type { Coverage, Job, RunSummary, ScoredJob } from "./pipeline/types.ts";
 import type { KeywordInventory } from "./keywords/types.ts";
@@ -58,11 +59,29 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
 
   opts.onStage(`Screening ${fresh.length} postings…`);
   const screened = screen(fresh, deps.inventory, deps.screenFloor ?? DEFAULT_SCREEN_FLOOR);
+
+  // A posting already scored against the current keyword inventory would just
+  // re-derive the same answer for the same model spend — drop it before the
+  // budget cap so the cap is spent on postings that still need judging.
+  // `/search all` means "show me the current top matches regardless of
+  // history", so it ignores this record exactly as it ignores the sent
+  // record above.
+  const fingerprint = inventoryFingerprint(deps.inventory);
+  const notYetScored = opts.includeSeen
+    ? screened.map((s) => s.job)
+    : deps.store.filterUnscored(
+        screened.map((s) => s.job),
+        fingerprint,
+      );
+  const notYetScoredIds = new Set(notYetScored.map((j) => j.id));
+  const eligible = screened.filter((s) => notYetScoredIds.has(s.job.id));
+  const alreadyScored = screened.length - eligible.length;
+
   // The spec's Error handling section requires the budget cap to be reported,
   // not silently applied: anything past `maxJudge` is dropped for cost, and
   // the owner needs the count to know whether raising the cap is worth it.
-  const candidates = screened.slice(0, deps.profile.maxJudge);
-  const droppedForBudget = screened.length - candidates.length;
+  const candidates = eligible.slice(0, deps.profile.maxJudge);
+  const droppedForBudget = eligible.length - candidates.length;
 
   opts.onStage(`Scoring ${candidates.length} postings…`);
   const scored: { job: Job; coverage: Coverage }[] = [];
@@ -88,6 +107,15 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
     Array.from({ length: Math.min(SCORE_CONCURRENCY, candidates.length) }, worker),
   );
 
+  // Every posting that came back with an actual coverage result — including
+  // ones below the band — was genuinely scored; re-scoring it next run would
+  // spend the same model calls for the same answer. A `null` result is
+  // unknown, not done, and must stay eligible so it gets retried.
+  deps.store.markScored(
+    scored.map((s) => s.job),
+    fingerprint,
+  );
+
   const { sent, belowCount } = rank(scored, deps.profile);
 
   return {
@@ -100,6 +128,7 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
       filtered: kept.length,
       alreadySent,
       screened: screened.length,
+      alreadyScored,
       droppedForBudget,
       judged: scored.length,
       unscored,

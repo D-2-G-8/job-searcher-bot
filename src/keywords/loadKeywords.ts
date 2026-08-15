@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { canonical } from "./canonical.ts";
@@ -70,4 +71,18 @@ export function loadKeywords(keywordsYaml: string): KeywordInventory {
   }
 
   return { clusters, all, canonicalIndex };
+}
+
+/**
+ * Identifies the inventory a posting was scored against. When the owner adds
+ * keywords, this changes, and every scored record becomes stale — which is the
+ * point: her workflow is read /gaps, edit keywords.yaml, run again and watch
+ * coverage rise. Records that survived an edit would silently defeat it.
+ */
+export function inventoryFingerprint(inventory: KeywordInventory): string {
+  const material = [...inventory.canonicalIndex.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+  return createHash("sha256").update(material).digest("hex").slice(0, 16);
 }
