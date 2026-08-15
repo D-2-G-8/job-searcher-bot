@@ -4085,6 +4085,425 @@ git commit -m "feat: model-adjudicated matching for requirements the index misse
 
 ---
 
+### Task 17: `/gaps` proposes resume wording, grounded in real experience
+
+**Files:**
+- Create: `src/pipeline/suggest.ts`
+- Modify: `src/telegram/format.ts` (add `formatSuggestions`), `src/telegram/bot.ts` (`/gaps` calls it), `src/run.ts` (expose the bullets and language the suggester needs — or pass them from `BotDeps`; choose and say which)
+- Test: `tests/pipeline/suggest.test.ts`, extend `tests/telegram/format.test.ts` and `tests/telegram/bot.test.ts`
+
+**Interfaces:**
+- Consumes: `Gap` (Task 13), `ExperienceBullet` and `Lang` (Task 2), `MessagesClient` (Task 10).
+- Produces:
+  - `type Verdict = "covered" | "unclear" | "absent"`
+  - `interface Suggestion { keyword: string; verdict: Verdict; wording: string | null; fromBullet: string | null }`
+  - `suggestForGaps(client: MessagesClient, gaps: Gap[], bullets: ExperienceBullet[], language: Lang): Promise<Suggestion[]>`
+  - `formatSuggestions(suggestions: Suggestion[]): string`
+
+Model: `claude-opus-5`, one batched request, `effort: "high"`, `max_tokens: 32000`. Never set `temperature`, `top_p`, `top_k`, or `thinking`.
+
+Per spec **D-13** every `covered` suggestion must cite an experience bullet, and the citation is validated against the real bullets before the owner sees it — the same discipline as D-4a's locatability filter and the adjudicator's credit validation, applied to text she may paste into a resume. Per **D-14** `absent` is a correct answer and must be reported as one. Per **D-15** nothing is written to any file.
+
+- [ ] **Step 1: Write the failing tests**
+
+`tests/pipeline/suggest.test.ts`:
+
+```ts
+import { describe, expect, it, vi } from "vitest";
+import { suggestForGaps } from "../../src/pipeline/suggest.ts";
+import type { ExperienceBullet } from "../../src/profile/types.ts";
+
+const bullets: ExperienceBullet[] = [
+  {
+    company: "Lada",
+    ru: "Вывела распределённую систему массовой загрузки в production, устранив race conditions (Node.js, Kafka, PostgreSQL).",
+    en: "Delivered a distributed ingestion pipeline to production by re-architecting it to workflow orchestration (Node.js, Kafka, PostgreSQL).",
+  },
+  {
+    company: "Leroy Merlin",
+    ru: "Запустила как tech lead 0-to-1 продукт с end-to-end ownership.",
+    en: "Spearheaded a 0-to-1 user-facing product to production as tech lead, owning architecture through launch.",
+  },
+];
+
+const gaps = [
+  { keyword: "API design", postings: 12 },
+  { keyword: "Rust", postings: 4 },
+];
+
+function client(output: unknown, stopReason = "end_turn") {
+  const parse = vi.fn(async (_params: unknown) => ({
+    parsed_output: output,
+    stop_reason: stopReason,
+  }));
+  return { client: { messages: { parse } }, parse };
+}
+
+describe("suggestForGaps", () => {
+  it("returns a covered suggestion with its wording and the bullet it cites", async () => {
+    const { client: c } = client({
+      suggestions: [
+        {
+          keyword: "API design",
+          verdict: "covered",
+          wording: "Designed the ingestion pipeline's service APIs and their contracts.",
+          fromBullet: "Delivered a distributed ingestion pipeline to production",
+        },
+      ],
+    });
+    const [s] = await suggestForGaps(c as any, [gaps[0]!], bullets, "en");
+    expect(s?.verdict).toBe("covered");
+    expect(s?.wording).toContain("APIs");
+    expect(s?.fromBullet).toContain("distributed ingestion pipeline");
+  });
+
+  it("downgrades a covered verdict whose cited bullet does not exist (D-13)", async () => {
+    const { client: c } = client({
+      suggestions: [
+        {
+          keyword: "API design",
+          verdict: "covered",
+          wording: "Led the company's API platform.",
+          fromBullet: "Ran a team of forty engineers",
+        },
+      ],
+    });
+    const [s] = await suggestForGaps(c as any, [gaps[0]!], bullets, "en");
+    expect(s?.verdict).toBe("unclear");
+    expect(s?.wording).toBeNull();
+  });
+
+  it("downgrades a covered verdict that cites nothing", async () => {
+    const { client: c } = client({
+      suggestions: [
+        { keyword: "API design", verdict: "covered", wording: "Designed APIs.", fromBullet: null },
+      ],
+    });
+    expect((await suggestForGaps(c as any, [gaps[0]!], bullets, "en"))[0]?.verdict).toBe("unclear");
+  });
+
+  it("keeps an absent verdict and offers no wording (D-14)", async () => {
+    const { client: c } = client({
+      suggestions: [
+        { keyword: "Rust", verdict: "absent", wording: null, fromBullet: null },
+      ],
+    });
+    const [s] = await suggestForGaps(c as any, [gaps[1]!], bullets, "en");
+    expect(s?.verdict).toBe("absent");
+    expect(s?.wording).toBeNull();
+  });
+
+  it("strips wording from an absent verdict even if the model supplied some", async () => {
+    const { client: c } = client({
+      suggestions: [
+        { keyword: "Rust", verdict: "absent", wording: "Wrote Rust in production.", fromBullet: null },
+      ],
+    });
+    expect((await suggestForGaps(c as any, [gaps[1]!], bullets, "en"))[0]?.wording).toBeNull();
+  });
+
+  it("drops a suggestion for a keyword that was not in the gap list", async () => {
+    const { client: c } = client({
+      suggestions: [
+        { keyword: "Kubernetes", verdict: "covered", wording: "x", fromBullet: "Delivered a distributed ingestion pipeline" },
+      ],
+    });
+    expect(await suggestForGaps(c as any, [gaps[0]!], bullets, "en")).toEqual([]);
+  });
+
+  it("sends the Russian bullets when the target language is Russian (D-5)", async () => {
+    const { client: c, parse } = client({ suggestions: [] });
+    await suggestForGaps(c as any, gaps, bullets, "ru");
+    const prompt = String((parse.mock.calls[0]![0] as any).messages[0].content);
+    expect(prompt).toContain("Вывела распределённую систему");
+    expect(prompt).not.toContain("Delivered a distributed ingestion pipeline");
+  });
+
+  it("uses the strong model and sets no forbidden parameters", async () => {
+    const { client: c, parse } = client({ suggestions: [] });
+    await suggestForGaps(c as any, gaps, bullets, "en");
+    const params = parse.mock.calls[0]![0] as any;
+    expect(params.model).toBe("claude-opus-5");
+    expect(params.temperature).toBeUndefined();
+    expect(params.top_p).toBeUndefined();
+    expect(params.top_k).toBeUndefined();
+    expect(params.thinking).toBeUndefined();
+    expect(params.output_config.effort).toBe("high");
+  });
+
+  it("makes one batched request for all gaps, not one per gap", async () => {
+    const { client: c, parse } = client({ suggestions: [] });
+    await suggestForGaps(c as any, gaps, bullets, "en");
+    expect(parse).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes no request and returns nothing when there are no gaps", async () => {
+    const { client: c, parse } = client({ suggestions: [] });
+    expect(await suggestForGaps(c as any, [], bullets, "en")).toEqual([]);
+    expect(parse).not.toHaveBeenCalled();
+  });
+
+  it("returns an empty list on refusal rather than inventing suggestions", async () => {
+    const { client: c } = client(null, "refusal");
+    expect(await suggestForGaps(c as any, gaps, bullets, "en")).toEqual([]);
+  });
+
+  it("returns an empty list when the request throws", async () => {
+    const parse = vi.fn().mockRejectedValue(new Error("network down"));
+    expect(await suggestForGaps({ messages: { parse } } as any, gaps, bullets, "en")).toEqual([]);
+  });
+});
+```
+
+The second, third and fifth tests are the ones that matter. A `covered` verdict the owner acts on becomes a sentence in a document she sends to employers; if its citation is fabricated or absent, the bot has written her a claim she cannot defend. Downgrading to `unclear` is the only safe failure — it returns the judgement to her instead of guessing on her behalf.
+
+- [ ] **Step 2: Run them and confirm they fail**
+
+Run: `npx vitest run tests/pipeline/suggest.test.ts`
+Expected: FAIL — module does not resolve.
+
+- [ ] **Step 3: Write the suggester**
+
+`src/pipeline/suggest.ts`:
+
+```ts
+import { z } from "zod";
+import type { MessagesClient } from "./extract.ts";
+import type { Gap } from "./gaps.ts";
+import type { ExperienceBullet, Lang } from "../profile/types.ts";
+
+export const SUGGEST_MODEL = "claude-opus-5";
+
+export type Verdict = "covered" | "unclear" | "absent";
+
+export interface Suggestion {
+  keyword: string;
+  verdict: Verdict;
+  /** Proposed resume wording. Always null unless the verdict is "covered". */
+  wording: string | null;
+  /** A verbatim fragment of the experience bullet the wording draws on. */
+  fromBullet: string | null;
+}
+
+const schema = z.object({
+  suggestions: z.array(
+    z.object({
+      keyword: z.string(),
+      verdict: z.enum(["covered", "unclear", "absent"]),
+      wording: z.string().nullable(),
+      fromBullet: z.string().nullable(),
+    }),
+  ),
+});
+
+const FORMAT = {
+  type: "json_schema" as const,
+  schema: {
+    type: "object",
+    properties: {
+      suggestions: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            keyword: { type: "string" },
+            verdict: { type: "string", enum: ["covered", "unclear", "absent"] },
+            wording: { type: ["string", "null"] },
+            fromBullet: { type: ["string", "null"] },
+          },
+          required: ["keyword", "verdict", "wording", "fromBullet"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["suggestions"],
+    additionalProperties: false,
+  },
+};
+
+/** Word-boundary containment, same form as the D-4a locatability filter. */
+function spaced(s: string): string {
+  return ` ${s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(" ")} `;
+}
+
+function buildPrompt(gaps: Gap[], bullets: ExperienceBullet[], language: Lang): string {
+  const experience = bullets
+    .map((b) => `- [${b.company}] ${language === "ru" ? b.ru : b.en}`)
+    .join("\n");
+
+  return [
+    "A candidate's resume is missing the keywords in GAPS — job postings asked",
+    "for them and her resume does not contain the words.",
+    "",
+    "For each gap decide, using EXPERIENCE alone:",
+    "",
+    '- "covered" — her experience clearly shows she has done this; she simply did',
+    "  not use the posting's word for it. Give wording she could add to her",
+    "  resume, and quote the fragment of the experience bullet it is drawn from.",
+    '- "unclear" — the experience neither shows nor rules it out. No wording.',
+    '- "absent" — nothing in her experience supports it. No wording.',
+    "",
+    '"absent" is a correct and expected answer. Do NOT reach for a form of words',
+    "when the experience does not support one. She will paste what you write into",
+    "a resume and defend it in an interview: a sentence she cannot back is worse",
+    "for her than an honest gap, which at least tells her what to go and learn.",
+    "",
+    "The fragment you quote in fromBullet must appear VERBATIM in one of the",
+    "EXPERIENCE lines. A suggestion whose quote cannot be found there is discarded.",
+    "",
+    `Write the wording in ${language === "ru" ? "Russian" : "English"}.`,
+    "",
+    `EXPERIENCE:\n${experience}`,
+    "",
+    `GAPS:\n${gaps.map((g) => `- ${g.keyword} (${g.postings} postings)`).join("\n")}`,
+  ].join("\n");
+}
+
+export async function suggestForGaps(
+  client: MessagesClient,
+  gaps: Gap[],
+  bullets: ExperienceBullet[],
+  language: Lang,
+): Promise<Suggestion[]> {
+  if (gaps.length === 0) return [];
+
+  let parsed: unknown;
+  let stopReason: string | null;
+  try {
+    const response = await client.messages.parse({
+      model: SUGGEST_MODEL,
+      max_tokens: 32000,
+      output_config: { effort: "high", format: FORMAT },
+      messages: [{ role: "user", content: buildPrompt(gaps, bullets, language) }],
+    });
+    parsed = response.parsed_output;
+    stopReason = response.stop_reason;
+  } catch {
+    return [];
+  }
+
+  if (stopReason === "refusal") return [];
+  const validated = schema.safeParse(parsed);
+  if (!validated.success) return [];
+
+  const asked = new Set(gaps.map((g) => g.keyword.toLowerCase()));
+  const haystacks = bullets.map((b) => spaced(language === "ru" ? b.ru : b.en));
+
+  return validated.data.suggestions.flatMap((s): Suggestion[] => {
+    // The model may only answer about gaps that were actually asked.
+    if (!asked.has(s.keyword.toLowerCase())) return [];
+
+    if (s.verdict === "absent") {
+      // Strip any wording the model supplied anyway (D-14).
+      return [{ keyword: s.keyword, verdict: "absent", wording: null, fromBullet: null }];
+    }
+
+    if (s.verdict === "covered") {
+      // D-13: a claim the owner may paste into her resume must cite real
+      // experience. An uncited or unlocatable citation is not a weaker
+      // suggestion — it is an invented one, so hand the judgement back to her.
+      const quote = s.fromBullet;
+      const grounded =
+        s.wording !== null &&
+        quote !== null &&
+        quote.trim() !== "" &&
+        haystacks.some((h) => h.includes(spaced(quote)));
+
+      if (grounded) {
+        return [{ keyword: s.keyword, verdict: "covered", wording: s.wording, fromBullet: quote }];
+      }
+      return [{ keyword: s.keyword, verdict: "unclear", wording: null, fromBullet: null }];
+    }
+
+    return [{ keyword: s.keyword, verdict: "unclear", wording: null, fromBullet: null }];
+  });
+}
+```
+
+- [ ] **Step 4: Render the suggestions**
+
+Add to `src/telegram/format.ts`:
+
+```ts
+import type { Suggestion } from "../pipeline/suggest.ts";
+
+/**
+ * Spec D-14/D-15. Three verdicts, and "absent" is reported as plainly as the
+ * other two — a gap she genuinely does not have tells her something real. The
+ * bot proposes; it never edits her resume or her inventory.
+ */
+export function formatSuggestions(suggestions: Suggestion[]): string {
+  if (suggestions.length === 0) {
+    return "No suggestions — run /search first, or nothing was missing.";
+  }
+
+  const covered = suggestions.filter((s) => s.verdict === "covered");
+  const unclear = suggestions.filter((s) => s.verdict === "unclear");
+  const absent = suggestions.filter((s) => s.verdict === "absent");
+
+  const lines: string[] = [];
+
+  if (covered.length > 0) {
+    lines.push("✍️ You have this — the posting just words it differently:", "");
+    for (const s of covered) {
+      lines.push(`• ${s.keyword}`);
+      lines.push(`  add: ${s.wording}`);
+      lines.push(`  from: "${s.fromBullet}"`);
+      lines.push("");
+    }
+  }
+
+  if (unclear.length > 0) {
+    lines.push(
+      "🤔 Only you know — your experience bullets do not settle these:",
+      unclear.map((s) => s.keyword).join(", "),
+      "",
+    );
+  }
+
+  if (absent.length > 0) {
+    lines.push(
+      "❌ Not in your experience — do not add these:",
+      absent.map((s) => s.keyword).join(", "),
+      "",
+    );
+  }
+
+  lines.push(
+    "Copy only what you can defend in an interview. Nothing here has been " +
+      "written to your resume or to config/keywords.yaml.",
+  );
+
+  return lines.join("\n");
+}
+```
+
+- [ ] **Step 5: Wire `/gaps`**
+
+In `src/telegram/bot.ts`, `/gaps` keeps reporting the counts and then adds suggestions. `BotDeps` needs the bullets, the client, and the language — take them from `runDeps` rather than adding parallel fields, and choose a language from config or default to `"en"`; say in your report which you did and why.
+
+Suggestion generation is on demand (**D-16**): `/gaps` triggers exactly one model call, and only when there are gaps to explain. Guard it the same way `/search` is guarded so two concurrent `/gaps` cannot both fire, and report a failure rather than crashing the handler.
+
+Extend `tests/telegram/bot.test.ts`: `/gaps` before any run says so and makes no model call; after a run it reports counts and suggestions; a suggester failure still reports the counts.
+
+- [ ] **Step 6: Run everything**
+
+Run: `npm test && npm run typecheck`
+Expected: all passing, no type errors.
+
+- [ ] **Step 7: Verify the grounding check on the real resume**
+
+Run a probe with a stubbed client that returns one `covered` suggestion citing a genuine fragment of `../about-me.md` and one citing an invented fragment. Confirm the first survives and the second is downgraded to `unclear`. Paste the output into your report — this is the check that stops the bot writing her a claim she cannot defend, and a green suite is not evidence it works on the real file.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add src/pipeline/suggest.ts src/telegram tests
+git commit -m "feat: /gaps proposes resume wording grounded in real experience"
+```
+
+---
+
 ## Deferred by this plan
 
 Recorded so v1 does not start from a blank page. All are in the spec's "Deferred to v1" section.

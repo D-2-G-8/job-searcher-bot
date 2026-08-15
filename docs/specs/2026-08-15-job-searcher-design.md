@@ -493,3 +493,79 @@ holds: a keyword the owner did not put there is a claim about her experience tha
 she never made, and coverage built on it would be a number she cannot defend in
 an interview. The gap report ends at "here is what postings ask for that you do
 not list" — the decision is hers, and so is the edit.
+
+
+---
+
+# AMENDMENT 3 — `/gaps` proposes resume wording, grounded in real experience
+
+Date: 2026-08-15, after the final whole-branch review
+Amends: D-11's gap report
+
+## Why this amendment exists
+
+D-11 gave the owner a list of keywords postings demanded that her resume does not
+claim. She asked for the next step: say what to write.
+
+That step is where this tool could do real harm. A gap report that produces
+wording for every missing keyword is a machine for putting claims she cannot
+defend into a document she sends to employers. The interview finds out, not the
+bot.
+
+It also resolves a defect the final review found: `about-me.md`, the bilingual
+experience table, and `Profile.bullets` are parsed, validated, and read by
+nothing — dead weight the review flagged as misleading, since `config/profile.yaml`
+still told the owner her `target` field "reaches the judge prompt". Her experience
+bullets are exactly the evidence base a grounded suggestion needs, so this
+amendment puts them back to work rather than annotating them as vestigial.
+
+## Decisions
+
+**D-13. A suggestion must be grounded in a specific experience bullet, and the
+bullet is cited.**
+For each gap, the model is given the owner's actual experience bullets and asked
+whether any of them is evidence she has done this thing. A suggestion must name
+the bullet it draws on. A suggestion with no cited bullet is discarded before the
+report is rendered, and the cited bullet must be one that exists — validated the
+same way the adjudicator's credits are validated against the inventory.
+
+This is the same rule as D-4a and D-1b, applied one layer out: a model's output
+is checked against its source before the owner sees it. There the risk was an
+inflated percentage; here it is text she pastes into a resume, so the check
+matters more, not less.
+
+**D-14. The report distinguishes three verdicts, and "you do not have this" is
+one of them.**
+
+| Verdict | What the report says |
+|---|---|
+| `covered` | Her experience shows it; here is wording, and here is the bullet it comes from |
+| `unclear` | The bullets do not settle it; the bot says so and asks her |
+| `absent` | Nothing in her experience supports it; **no wording is offered** |
+
+The `absent` verdict is the point of the feature, not its failure mode. A gap the
+owner genuinely does not have is a real answer — it tells her this posting is not
+for her, or that this is the skill to go acquire. Suppressing it, or letting the
+model reach for a form of words anyway, converts the tool from an assistant into
+a liability.
+
+The model is told explicitly that `absent` is a correct and expected answer, in
+the same terms the adjudicator is told that omitting a credit is correct.
+
+**D-15. Suggestions are proposed, never written.**
+The bot prints wording. It does not edit `about-me.md`, does not edit
+`config/keywords.yaml` (D-12 already forbids that), and does not track what she
+accepted. She copies what she agrees with. The asymmetry is deliberate: a wrong
+keyword in the inventory inflates a number she can re-measure, whereas a wrong
+sentence in her resume is something she has to defend in a room.
+
+**D-16. Suggestions are generated on demand, at `/gaps`, not during `/search`.**
+`/search` may run many times between resume edits, and suggestion is a separate
+question from scoring. Putting it behind its own command keeps the cost where the
+owner triggers it and keeps `/search`'s cost proportional to postings rather than
+to gaps.
+
+**D-5 becomes live here.** The suggestion is written in the language of the
+posting vocabulary she is targeting, using the matching column of her experience
+table — Russian bullets for a Russian-language resume, English for English. Until
+now D-5 was implemented and consumed by nothing; this is its first real consumer.
