@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import { formatCard, formatLocationTags, formatSummary } from "../../src/telegram/format.ts";
+import type { ScoredJob } from "../../src/pipeline/types.ts";
+
+const scored: ScoredJob = {
+  job: {
+    id: "anthropic:1",
+    sourceId: "anthropic",
+    title: "Staff Software Engineer, People Products",
+    company: "Anthropic",
+    location: "Remote-Friendly (Travel Required) | San Francisco, CA",
+    locationTags: ["remote", "usa"],
+    url: "https://job-boards.greenhouse.io/anthropic/jobs/1",
+    text: "t",
+    language: "en",
+    departments: [],
+    updatedAt: "2026-08-01T00:00:00Z",
+  },
+  coverage: {
+    required: ["Fullstack", "tech lead", "LLM-native", "HR systems"],
+    matched: [
+      { required: "Fullstack", creditedTo: "full-stack" },
+      { required: "tech lead", creditedTo: "tech lead" },
+      { required: "LLM-native", creditedTo: "LLM" },
+    ],
+    missing: ["HR systems"],
+    percent: 75,
+  },
+  band: "close",
+};
+
+describe("formatCard", () => {
+  it("leads with the band marker, percentage and title", () => {
+    expect(formatCard(scored).split("\n")[0]).toBe(
+      "🟡 75% · Staff Software Engineer, People Products",
+    );
+  });
+
+  it("states how many requirements were covered out of how many", () => {
+    expect(formatCard(scored)).toContain("Covered 3 of 4 required keywords");
+  });
+
+  it("lists every missing keyword — this is the actionable part", () => {
+    expect(formatCard(scored)).toContain("Missing: HR systems");
+  });
+
+  it("uses the green marker for the apply band", () => {
+    const applyBand = { ...scored, band: "apply" as const, coverage: { ...scored.coverage, percent: 96 } };
+    expect(formatCard(applyBand).startsWith("🟢 96% ")).toBe(true);
+  });
+
+  it("says so plainly when nothing is missing", () => {
+    const full = {
+      ...scored,
+      band: "apply" as const,
+      coverage: { ...scored.coverage, missing: [], percent: 100 },
+    };
+    expect(formatCard(full)).toContain("Nothing missing");
+  });
+
+  it("includes the location label and the link", () => {
+    const card = formatCard(scored);
+    expect(card).toContain("🏠 remote");
+    expect(card).toContain("https://job-boards.greenhouse.io/anthropic/jobs/1");
+  });
+
+  it("never silently truncates the missing list", () => {
+    const many = {
+      ...scored,
+      coverage: {
+        ...scored.coverage,
+        missing: Array.from({ length: 25 }, (_, i) => `kw-${i}`),
+      },
+    };
+    const card = formatCard(many);
+    for (let i = 0; i < 25; i += 1) expect(card).toContain(`kw-${i}`);
+  });
+});
+
+describe("formatLocationTags", () => {
+  it.each([
+    [["remote", "usa"], "🏠 remote"],
+    [["usa"], "✈️ US relocation"],
+    [["europe-onsite"], "🇪🇺 Europe onsite"],
+    [["portugal"], "🇵🇹 Portugal"],
+    [["other"], "🌍 other"],
+  ])("renders %j", (tags, expected) => {
+    expect(formatLocationTags(tags as any)).toBe(expected);
+  });
+});
+
+describe("formatSummary", () => {
+  const summary = {
+    fetched: 427,
+    filtered: 249,
+    alreadySent: 12,
+    screened: 30,
+    judged: 28,
+    unscored: 2,
+    below: 18,
+    sourceErrors: [],
+  };
+
+  it("accounts for every stage so a small result set is explainable", () => {
+    const text = formatSummary(summary, 10);
+    expect(text).toContain("427");
+    expect(text).toContain("already sent: 12");
+    expect(text).toContain("below the bar: 18");
+    expect(text).toContain("not scored: 2");
+    expect(text).toContain("sent: 10");
+  });
+
+  it("names a failed source instead of hiding it", () => {
+    expect(formatSummary({ ...summary, sourceErrors: ["anthropic: 503"] }, 0)).toContain(
+      "anthropic: 503",
+    );
+  });
+
+  it("says plainly when nothing cleared the bar", () => {
+    expect(formatSummary({ ...summary, below: 30 }, 0)).toContain("Nothing cleared the bar");
+  });
+});
