@@ -4504,6 +4504,223 @@ git commit -m "feat: /gaps proposes resume wording grounded in real experience"
 
 ---
 
+### Task 18: Remember what was scored, so each run advances
+
+**Files:**
+- Modify: `src/store/seen.ts` (add a scored record), `src/run.ts` (skip already-scored candidates), `src/telegram/bot.ts` (`/status`, `/reset`), `src/telegram/format.ts` (summary line), `config/profile.yaml` + `src/profile/types.ts` + `src/profile/loadProfile.ts` (add `language`), `src/telegram/bot.ts` (use it)
+- Test: extend `tests/store/seen.test.ts`, `tests/run.test.ts`, `tests/telegram/bot.test.ts`, `tests/profile/loadProfile.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `SeenStore` gains `filterUnscored(jobs: Job[], fingerprint: string): Job[]`, `markScored(jobs: Job[], fingerprint: string): void`, `scoredCount(): number`, and `reset()` clears both tables
+  - `RunSummary` gains `alreadyScored: number`
+  - `Profile` gains `language: Lang`
+  - `inventoryFingerprint(inventory: KeywordInventory): string`
+
+## Why this task exists
+
+At today's coverage nothing clears the 80% band, so nothing is marked sent, so `filterNew` removes nothing, so the deterministic screen returns the same top `maxJudge` postings on every run. The other ~175 survivors are never scored — not this run, not any run — while each run spends roughly 60 model calls re-deriving the same answer.
+
+`seen` cannot be reused for this: spec **D-6** defines it as "sent", `/status` reports it, and `/search all` deliberately ignores it. Scored-but-not-sent is a different fact and needs its own record.
+
+## The part that is not obvious
+
+A scored record must be invalidated when the inventory changes. The owner's whole workflow is: run `/search`, read `/gaps`, add keywords to `config/keywords.yaml`, run again and see coverage rise. If scored records survive an inventory edit, that second run skips every posting it already scored and she sees nothing change — the feature would silently defeat the workflow it exists to support.
+
+So each scored record carries a fingerprint of the inventory it was scored against, and a posting counts as scored only if the fingerprint still matches. Editing `keywords.yaml` therefore re-opens every posting automatically, with no `/reset` to remember.
+
+- [ ] **Step 1: Write the failing store tests**
+
+Add to `tests/store/seen.test.ts`:
+
+```ts
+describe("scored records", () => {
+  const FP = "fingerprint-v1";
+
+  it("treats everything as unscored before anything is marked", () => {
+    const store = openSeenStore(":memory:");
+    expect(store.filterUnscored([job("a"), job("b")], FP).map((j) => j.id)).toEqual(["a", "b"]);
+    store.close();
+  });
+
+  it("skips a posting already scored against the same inventory", () => {
+    const store = openSeenStore(":memory:");
+    store.markScored([job("a")], FP);
+    expect(store.filterUnscored([job("a"), job("b")], FP).map((j) => j.id)).toEqual(["b"]);
+    expect(store.scoredCount()).toBe(1);
+    store.close();
+  });
+
+  it("re-opens every posting when the inventory fingerprint changes", () => {
+    const store = openSeenStore(":memory:");
+    store.markScored([job("a"), job("b")], FP);
+    expect(store.filterUnscored([job("a"), job("b")], "fingerprint-v2").map((j) => j.id)).toEqual([
+      "a",
+      "b",
+    ]);
+    store.close();
+  });
+
+  it("re-opens a posting whose updatedAt changed, like the sent record does", () => {
+    const store = openSeenStore(":memory:");
+    store.markScored([job("a", "2026-08-01T00:00:00Z")], FP);
+    const edited = job("a", "2026-08-14T00:00:00Z");
+    expect(store.filterUnscored([edited], FP).map((j) => j.id)).toEqual(["a"]);
+    store.close();
+  });
+
+  it("keeps sent and scored independent", () => {
+    const store = openSeenStore(":memory:");
+    store.markScored([job("a")], FP);
+    expect(store.count()).toBe(0);
+    expect(store.scoredCount()).toBe(1);
+    store.markSent([job("b")]);
+    expect(store.filterUnscored([job("b")], FP).map((j) => j.id)).toEqual(["b"]);
+    store.close();
+  });
+
+  it("clears both tables on reset", () => {
+    const store = openSeenStore(":memory:");
+    store.markSent([job("a")]);
+    store.markScored([job("a")], FP);
+    store.reset();
+    expect(store.count()).toBe(0);
+    expect(store.scoredCount()).toBe(0);
+    store.close();
+  });
+
+  it("is idempotent when the same posting is scored twice", () => {
+    const store = openSeenStore(":memory:");
+    store.markScored([job("a")], FP);
+    store.markScored([job("a")], FP);
+    expect(store.scoredCount()).toBe(1);
+    store.close();
+  });
+});
+```
+
+- [ ] **Step 2: Write the fingerprint and the store changes**
+
+Add to `src/keywords/loadKeywords.ts` (or a sibling — say which you chose):
+
+```ts
+import { createHash } from "node:crypto";
+
+/**
+ * Identifies the inventory a posting was scored against. When the owner adds
+ * keywords, this changes, and every scored record becomes stale — which is the
+ * point: her workflow is read /gaps, edit keywords.yaml, run again and watch
+ * coverage rise. Records that survived an edit would silently defeat it.
+ */
+export function inventoryFingerprint(inventory: KeywordInventory): string {
+  const material = [...inventory.canonicalIndex.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+  return createHash("sha256").update(material).digest("hex").slice(0, 16);
+}
+```
+
+Fingerprint the `canonicalIndex`, not the raw file: a comment edit must not invalidate the cache, and an alias change must.
+
+In `src/store/seen.ts` add a second table with the same composite-key discipline as `seen`, plus the fingerprint:
+
+```sql
+CREATE TABLE IF NOT EXISTS scored (
+  job_id      TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  scored_at   TEXT NOT NULL,
+  PRIMARY KEY (job_id, updated_at, fingerprint)
+);
+```
+
+`filterUnscored` keeps a posting when no row matches all three; `markScored` uses `INSERT OR IGNORE`; `reset()` clears both tables.
+
+- [ ] **Step 3: Wire it into the run**
+
+In `src/run.ts`, after the screen and **before** the `maxJudge` cap, drop postings already scored against the current fingerprint, and report how many that was:
+
+```ts
+const screened = screen(fresh, deps.inventory, deps.screenFloor ?? DEFAULT_SCREEN_FLOOR);
+const fingerprint = inventoryFingerprint(deps.inventory);
+const unscored = deps.store.filterUnscored(screened.map((s) => s.job), fingerprint);
+const unscoredIds = new Set(unscored.map((j) => j.id));
+const eligible = screened.filter((s) => unscoredIds.has(s.job.id));
+const candidates = eligible.slice(0, deps.profile.maxJudge);
+```
+
+Mark them scored once each has a coverage result — including the ones that scored below the band, since re-scoring them next run would waste the same calls again. Do **not** mark a posting whose scoring returned `null`: that one is unknown, not done, and must be retried.
+
+Add `alreadyScored: screened.length - eligible.length` to `RunSummary` and surface it in `formatSummary`.
+
+Add to `tests/run.test.ts`:
+
+```ts
+it("skips postings already scored against the same inventory", async () => {
+  const d = deps() as any;
+  const fp = inventoryFingerprint(inventory);
+  d.store.markScored([{ id: "s:1", updatedAt: "2026-08-01T00:00:00Z" }], fp);
+  const { summary } = await runSearch(d, opts);
+  expect(summary.alreadyScored).toBe(1);
+  expect(summary.judged).toBe(1);
+});
+
+it("marks a below-band posting as scored so the next run moves past it", async () => {
+  const d = deps({ scoreFn: async () => coverage(10, ["Rust"]) }) as any;
+  await runSearch(d, opts);
+  expect(d.store.scoredCount()).toBe(2);
+});
+
+it("does NOT mark a posting whose scoring returned null", async () => {
+  const d = deps({ scoreFn: async () => null }) as any;
+  await runSearch(d, opts);
+  expect(d.store.scoredCount()).toBe(0);
+});
+```
+
+- [ ] **Step 4: Report it in the bot**
+
+`/status` reports both counts. `/reset` clears both and says so. `/search all` ignores the **sent** record as before; it must also ignore the **scored** record, or "show me the current top matches" would return nothing after a first run — that is what `all` means.
+
+- [ ] **Step 5: Add the language field**
+
+`config/profile.yaml`:
+
+```yaml
+# Which column of about-me.md the resume-wording suggestions draw on, and the
+# language they are written in (spec D-5). "en" or "ru".
+language: en
+```
+
+Add `language: Lang` to `Profile`, validate it in `loadProfile`'s schema as `z.enum(["en", "ru"])` with a default of `"en"`, and replace `SUGGESTION_LANGUAGE` in `src/telegram/bot.ts` with `deps.runDeps.profile.language`.
+
+This closes a real gap: D-5's Russian path currently exists and is unreachable from the bot, so an owner with a Russian-language target would silently receive English wording. Add a `loadProfile` test pinning both values and the default.
+
+- [ ] **Step 6: Run everything**
+
+Run: `npm test && npm run typecheck`, then the boot check:
+
+```
+TELEGRAM_BOT_TOKEN=123:FAKE ANTHROPIC_API_KEY=sk-ant-fake TELEGRAM_ALLOWED_CHAT_ID=1 \
+  timeout 25 node --experimental-strip-types src/index.ts
+```
+
+Paste the boot output into your report.
+
+- [ ] **Step 7: Demonstrate the advance, on real data**
+
+With a stubbed `scoreFn`, run `runSearch` three times against the full board fixture and report how many postings were scored on each pass and what `alreadyScored` read. Then change the inventory (add one keyword to a copy) and run once more, showing every posting becomes eligible again. This is the behaviour the task exists for; a passing unit test is not the same as watching it advance.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add src config tests
+git commit -m "feat: remember scored postings so each run advances down the ranking"
+```
+
+---
+
 ## Deferred by this plan
 
 Recorded so v1 does not start from a blank page. All are in the spec's "Deferred to v1" section.
