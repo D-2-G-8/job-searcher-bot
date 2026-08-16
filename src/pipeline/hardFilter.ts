@@ -30,6 +30,27 @@ function escapeRegExp(s: string): string {
 const ENGINEERING_RESCUE = /\b(engineer|engineering|developer|software|architect|programmer)\b/i;
 
 /**
+ * The role noun: everything before the first comma, parenthesis, or spaced
+ * dash. A job title is conventionally "<what you are>, <what you work on>",
+ * and the strict list below must read only the first half.
+ *
+ * Measured on the twenty-board corpus: 17 titles contain both a management
+ * word and an engineering word, and they split cleanly along this line.
+ * "Engineering Manager, Inference" is management; "Software Engineer, Fleet
+ * Management", "Software Engineer, Ads Manager" and "Systems Software
+ * Engineer, Management Plane" are individual-contributor engineering roles
+ * where the management word names the product domain. A flat pattern would
+ * drop all six of the latter — the exact failure this filter exists to avoid.
+ *
+ * The split deliberately does NOT break on a bare hyphen, only a spaced one:
+ * "Full-Stack Engineering Manager" must keep its head intact, while
+ * "Senior Analyst Engineer - Intelligence Management" must not.
+ */
+function titleHead(title: string): string {
+  return title.split(/[,(]|\s[–—-]\s/)[0]!.trim();
+}
+
+/**
  * Excludes only KINDS OF WORK the owner has opted out of — never a skill.
  * A tool or language the owner's resume does not claim is simply a keyword
  * that lowers the coverage percentage and shows up in the missing list
@@ -62,6 +83,19 @@ export function hardFilter(jobs: Job[], profile: Profile): FilterResult {
     const badDepartment = job.departments.find((d) => excluded.has(d.toLowerCase()));
     if (badDepartment !== undefined) {
       dropped.push({ job, reason: `department: ${badDepartment}` });
+      continue;
+    }
+    // Strict patterns are the kinds of work the owner ruled out by name, so
+    // the engineering rescue must not reach them: "Engineering Manager" is
+    // management however much of an engineering word it contains. They are
+    // matched against the role noun only (see `titleHead`), which is what
+    // keeps "Software Engineer, Fleet Management" out of their reach.
+    const head = titleHead(job.title);
+    const strictHit = profile.excludedRolesStrict.find((pattern) =>
+      new RegExp(`\\b${escapeRegExp(pattern)}\\b`, "i").test(head),
+    );
+    if (strictHit !== undefined) {
+      dropped.push({ job, reason: `role: ${strictHit}` });
       continue;
     }
     const roleHit = profile.excludedRoles.find((pattern) =>

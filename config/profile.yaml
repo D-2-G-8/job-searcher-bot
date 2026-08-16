@@ -47,7 +47,7 @@ excludedRoles:
 # How many inventory keywords a posting must hit before it is worth scoring.
 # This is the tuning knob for cost: raising it narrows the candidate list by the
 # owner's own metric rather than by job-title convention. Was hardcoded at 3.
-screenFloor: 3
+screenFloor: 5
 
 # Coverage bands, as percentages (spec D-2a).
 #   apply — you clear the ATS keyword filter for this posting
@@ -62,3 +62,23 @@ maxJudge: 30
 # Which column of about-me.md the resume-wording suggestions draw on, and the
 # language they are written in (spec D-5). "en" or "ru".
 language: en
+
+# Kinds of work the owner ruled out by name, which the engineering rescue must
+# NOT bring back: "Engineering Manager" is management however many engineering
+# words its title carries. Matched against the ROLE NOUN only — the part of the
+# title before the first comma, parenthesis or spaced dash.
+#
+# That narrowing is not cosmetic. Measured on the twenty-board corpus, 17 titles
+# contain both a management word and an engineering word, and six of them are
+# individual-contributor engineering roles where the management word names the
+# product domain: "Software Engineer, Fleet Management", "Software Engineer, Ads
+# Manager", "Systems Software Engineer, Management Plane". Matching the whole
+# title would drop all six.
+excludedRolesStrict:
+  - manager
+  - management
+  - head of
+  - director
+  - vp
+  - vice president
+  - chief

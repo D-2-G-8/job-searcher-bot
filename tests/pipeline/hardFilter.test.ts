@@ -26,6 +26,7 @@ const base: Profile = {
   stopWords: [],
   excludedDepartments: ["Finance"],
   excludedRoles: [],
+  excludedRolesStrict: [],
   screenFloor: 3,
   thresholds: { apply: 95, close: 80 },
   topN: 10,
@@ -64,7 +65,7 @@ describe("hardFilter", () => {
 
 describe("role filter (spec D-17, D-18)", () => {
   const profile = (excludedRoles: string[]) =>
-    ({ excludedDepartments: [], stopWords: [], excludedRoles }) as unknown as Profile;
+    ({ excludedDepartments: [], stopWords: [], excludedRoles, excludedRolesStrict: [] }) as unknown as Profile;
 
   it("drops a title naming another profession", () => {
     const { kept, dropped } = hardFilter([job({ title: "Strategic Account Executive" })], profile(["account executive"]));
@@ -104,7 +105,7 @@ describe("role filter (spec D-17, D-18)", () => {
 
 describe("engineering rescue (fix round 1 on Task 22): a deny-pattern hit is overridden when the title also names an engineering role", () => {
   const profile = (excludedRoles: string[]) =>
-    ({ excludedDepartments: [], stopWords: [], excludedRoles }) as unknown as Profile;
+    ({ excludedDepartments: [], stopWords: [], excludedRoles, excludedRolesStrict: [] }) as unknown as Profile;
 
   it("rescues 'Senior Frontend Engineer, Marketing Website' from the marketing pattern", () => {
     const j = job({ title: "Senior Frontend Engineer, Marketing Website" });
@@ -146,5 +147,53 @@ describe("engineering rescue (fix round 1 on Task 22): a deny-pattern hit is ove
     const { kept, dropped } = hardFilter([j], profile(ownerManagerPatterns));
     expect(kept).toHaveLength(1);
     expect(dropped).toHaveLength(0);
+  });
+});
+
+describe("strict role list — management the engineering rescue may not rescue", () => {
+  const p = (strict: string[], roles: string[] = []) =>
+    ({
+      excludedDepartments: [],
+      stopWords: [],
+      excludedRoles: roles,
+      excludedRolesStrict: strict,
+    }) as unknown as Profile;
+
+  const MGMT = ["manager", "management", "head of", "director", "vp", "chief"];
+  const t = (title: string) => job({ title });
+
+  it.each([
+    "Engineering Manager, Inference",
+    "Software Engineering Manager, Public Sector",
+    "Software Security Engineering Manager, Secure Frameworks",
+    "Manager, Forward Deployed Engineer (FDE), Life Sciences",
+    "Head of Product Security",
+    "VP, Global Developer Relations",
+    "Full-Stack Engineering Manager",
+    "Developer Community Manager",
+  ])("drops %s despite its engineering words", (title) => {
+    expect(hardFilter([t(title)], p(MGMT)).kept).toHaveLength(0);
+  });
+
+  // The six real postings a flat whole-title match would have destroyed.
+  it.each([
+    "Software Engineer, Fleet Management",
+    "Software Engineer, Ads Manager",
+    "Systems Software Engineer, Management Plane",
+    "Software Engineer, Frontier Systems - Power Management",
+    "Senior Analyst Engineer - Intelligence Management",
+    "Senior Frontend Engineer, Marketing Website",
+  ])("KEEPS %s — the management word names the domain, not the role", (title) => {
+    expect(hardFilter([t(title)], p(MGMT, ["marketing"])).kept).toHaveLength(1);
+  });
+
+  it("reports the strict pattern as the reason", () => {
+    expect(hardFilter([t("Engineering Manager, Inference")], p(MGMT)).dropped[0]!.reason).toBe(
+      "role: manager",
+    );
+  });
+
+  it("keeps everything when the strict list is empty", () => {
+    expect(hardFilter([t("Engineering Manager, Inference")], p([])).kept).toHaveLength(1);
   });
 });

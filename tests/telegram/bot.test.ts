@@ -287,6 +287,7 @@ aliases: {}
       stopWords: [],
       excludedDepartments: [],
       excludedRoles: [],
+      excludedRolesStrict: [],
       screenFloor: 3,
       thresholds: { apply: 95, close: 80 },
       topN: 10,

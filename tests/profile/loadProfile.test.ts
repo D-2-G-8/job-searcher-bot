@@ -37,14 +37,14 @@ describe("loadProfile", () => {
     expect(loadProfile(aboutMe, withoutRoles).excludedRoles).toEqual([]);
   });
 
-  it("reads the configured screenFloor and defaults it to 3 when absent", () => {
-    expect(loadProfile(aboutMe, yaml).screenFloor).toBe(3);
+  it("reads the configured screenFloor (5) and defaults it to 3 when absent", () => {
+    expect(loadProfile(aboutMe, yaml).screenFloor).toBe(5);
     const withoutFloor = yaml.replace(/screenFloor:\s*\d+\n/, "");
     expect(loadProfile(aboutMe, withoutFloor).screenFloor).toBe(3);
   });
 
   it("rejects a negative screenFloor", () => {
-    const negative = yaml.replace("screenFloor: 3", "screenFloor: -1");
+    const negative = yaml.replace(/screenFloor: \d+/, "screenFloor: -1");
     expect(() => loadProfile(aboutMe, negative)).toThrow(/screenFloor/i);
   });
 

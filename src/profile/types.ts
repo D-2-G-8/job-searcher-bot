@@ -17,6 +17,8 @@ export interface Profile {
    * job TITLE only, case-insensitively, on word boundaries. Keep-by-default:
    * a title survives unless it hits one of these patterns explicitly. */
   excludedRoles: string[];
+  /** Patterns the engineering rescue may NOT override, matched against the role noun only. */
+  excludedRolesStrict: string[];
   /** How many inventory keywords a posting must hit before it is worth
    * scoring (spec Amendment 5). The owner's cost-tuning knob. */
   screenFloor: number;

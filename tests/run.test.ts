@@ -19,6 +19,7 @@ const profile = {
   stopWords: [],
   excludedDepartments: ["Finance"],
   excludedRoles: [],
+  excludedRolesStrict: [],
   screenFloor: 3,
   thresholds: { apply: 95, close: 80 },
   topN: 10,
