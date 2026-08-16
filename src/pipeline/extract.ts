@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { filterLocatable } from "./locatable.ts";
 import type { Job } from "./types.ts";
 import type { UsageMeter } from "../usage/meter.ts";
 
@@ -107,24 +108,7 @@ export async function extractRequirements(
   const validated = schema.safeParse(parsed);
   if (!validated.success) return null;
 
-  // D-4a: a requirement the owner is told she is missing must be one the
-  // posting actually used. Anything not locatable in the text is dropped.
-  //
-  // Canonicalising the whole posting into one contiguous string (as
-  // `canonical()` does) and testing substring containment has no word
-  // boundaries: two adjacent words can spell a keyword the posting never
-  // contained (e.g. "strong opinions" contains "Go" as a substring). This
-  // matters most for exactly the short, single-word terms a model is most
-  // likely to hallucinate. Canonicalise while preserving word boundaries —
-  // lowercase, split on non-alphanumerics, rejoin with single spaces, pad
-  // with a leading/trailing space — and test containment on that spaced
-  // form instead, so a match only counts across whole word boundaries.
-  const spaced = (s: string) =>
-    ` ${s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join(" ")} `;
-
-  const haystack = spaced(job.text);
-  return validated.data.keywords.filter((k) => {
-    const key = spaced(k);
-    return key.trim() !== "" && haystack.includes(key);
-  });
+  // D-4a, see locatable.ts: a requirement the owner is told she is missing
+  // must be one the posting actually used.
+  return filterLocatable(validated.data.keywords, job.text);
 }

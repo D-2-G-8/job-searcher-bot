@@ -71,6 +71,17 @@ export interface RunSummary {
 export interface RunLogEntry {
   startedAt: string;
   finishedAt: string;
+  /**
+   * Task 24: which path produced this run — the paid API (Telegram
+   * `/search`) or the subscription path (`/scan` + `scripts/finish-run.ts`,
+   * Claude Code tokens, `usage.costUsd` always 0). Optional so entries
+   * written before this field existed still parse; every entry written by
+   * either current path sets it explicitly, in `buildRunLogEntry` (bot.ts)
+   * and in `scripts/finish-run.ts`. Unrelated to `Coverage.matched[].via`
+   * ("exact" | "model"), which is about how one keyword was credited, not
+   * which path ran the whole search.
+   */
+  via?: "api" | "subscription";
   summary: RunSummary;
   usage: UsageTotals;
   /** EVERY posting that got a coverage result this run, not only the ones sent. */

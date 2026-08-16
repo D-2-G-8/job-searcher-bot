@@ -29,6 +29,9 @@ function buildRunLogEntry(params: {
   return {
     startedAt: params.startedAt,
     finishedAt: params.finishedAt,
+    // Task 24: this is the paid path — the Telegram bot only ever runs
+    // /search against the live API. scripts/finish-run.ts sets "subscription".
+    via: "api",
     summary: params.summary,
     usage: params.summary.usage,
     gaps: params.gaps,
@@ -45,9 +48,14 @@ function buildRunLogEntry(params: {
 }
 
 /** The database's copy omits `location` (not in the schema; the JSONL file
- * carries it) and `gaps` (already persisted separately via saveGaps/loadGaps,
- * which /gaps already depends on). */
-function toNewRun(entry: RunLogEntry): NewRun {
+ * carries it), `gaps` (already persisted separately via saveGaps/loadGaps,
+ * which /gaps already depends on) and `via` (not in the `runs` table schema —
+ * the JSONL/report files are where "why did this run cost nothing" is read).
+ *
+ * Exported (Task 24) so `scripts/finish-run.ts` — the subscription path's
+ * equivalent of `handleSearch` — builds its database row with this exact
+ * mapping instead of a second, independently-written copy of it. */
+export function toNewRun(entry: RunLogEntry): NewRun {
   return {
     startedAt: entry.startedAt,
     finishedAt: entry.finishedAt,

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { extractRequirements } from "../../src/pipeline/extract.ts";
+import { filterLocatable } from "../../src/pipeline/locatable.ts";
 import type { Job } from "../../src/pipeline/types.ts";
 
 function job(text: string): Job {
@@ -68,5 +69,40 @@ describe("extractRequirements", () => {
   it("returns null when the request throws", async () => {
     const parse = vi.fn().mockRejectedValue(new Error("network down"));
     expect(await extractRequirements({ messages: { parse } } as any, job("Kafka"))).toBeNull();
+  });
+});
+
+// Task 24: the D-4a guard now lives in its own module (locatable.ts) so the
+// subscription path (scripts/finish-run.ts) can run Claude Code's extractions
+// through the identical check the API path runs the model's extractions
+// through. These tests exercise the guard directly, and prove the API path
+// (extractRequirements) still applies the exact same check it did before the
+// extraction — not a re-derived, possibly-drifted copy of it.
+describe("filterLocatable (D-4a guard)", () => {
+  const text = "We need Kafka experience and strong opinions, loosely held.";
+
+  it("drops a hallucinated term the posting never used", () => {
+    expect(filterLocatable(["Kafka", "Rust"], text)).toEqual(["Kafka"]);
+  });
+
+  it("keeps a term present verbatim in the posting", () => {
+    expect(filterLocatable(["Kafka"], text)).toEqual(["Kafka"]);
+  });
+
+  it("drops a term that only appears as a substring across a word boundary (\"Go\" in \"strong opinions\")", () => {
+    expect(filterLocatable(["Go"], text)).toEqual([]);
+  });
+
+  it("agrees with extractRequirements: the same raw keywords, filtered by the same guard, produce identical output on both paths", async () => {
+    const raw = ["Kafka", "Rust", "Go"];
+    const j = job(text);
+
+    const { client: c } = client({ keywords: raw });
+    const apiPathResult = await extractRequirements(c as any, j);
+
+    const subscriptionPathResult = filterLocatable(raw, j.text);
+
+    expect(apiPathResult).toEqual(subscriptionPathResult);
+    expect(apiPathResult).toEqual(["Kafka"]);
   });
 });
