@@ -7,8 +7,11 @@ const real = readFileSync(new URL("../../config/keywords.yaml", import.meta.url)
 describe("loadKeywords", () => {
   it("loads every cluster from the real inventory", () => {
     const inv = loadKeywords(real);
-    expect(inv.clusters.length).toBe(11);
+    expect(inv.clusters.length).toBe(12);
     expect(inv.clusters.map((c) => c.name)).toContain("reliability");
+    // Added 2026-08-16 at the owner's instruction; see the comment in
+    // keywords.yaml for the miss that prompted it.
+    expect(inv.clusters.map((c) => c.name)).toContain("infrastructure");
   });
 
   it("flattens every keyword into `all` without duplicates", () => {

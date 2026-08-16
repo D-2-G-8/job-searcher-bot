@@ -71,6 +71,17 @@ clusters:
       - legacy modernization
       - product redesign
 
+  # Added 2026-08-16 at the owner's explicit instruction, after a real miss:
+  # Anthropic's "Software Engineer, Infrastructure, Interpretability" scored
+  # four inventory hits against a screen floor of five and was cut one short,
+  # while its text named Kubernetes and AWS. She confirmed she has experience
+  # to back both. (observability was NOT added — it already resolves to
+  # `monitoring` through the alias table below.)
+  - name: infrastructure
+    keywords:
+      - Kubernetes
+      - AWS
+
   - name: scalability
     keywords:
       - horizontal scaling
@@ -122,6 +133,8 @@ clusters:
 # keyword not in the inventory is a configuration error and must fail loudly:
 # it would silently credit coverage the resume does not have.
 aliases:
+  k8s: Kubernetes
+  amazon web services: AWS
   nodejs: Node.js
   node: Node.js
   postgres: PostgreSQL
