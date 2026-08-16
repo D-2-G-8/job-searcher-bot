@@ -5,7 +5,7 @@ import type { Gap } from "../pipeline/gaps.ts";
 import { suggestForGaps, type Suggestion } from "../pipeline/suggest.ts";
 import type { Job, RunLogEntry, ScoredJob } from "../pipeline/types.ts";
 import type { NewRun, SeenStore } from "../store/seen.ts";
-import { appendRunLog, runLogPath } from "../store/runLog.ts";
+import { appendRunLog, appendRunReport, runLogPath } from "../store/runLog.ts";
 import { createUsageMeter, type UsageTotals } from "../usage/meter.ts";
 import { formatCard, formatGaps, formatLastRun, formatSuggestions, formatSummary, formatUsageLine } from "./format.ts";
 import { createProgress, type Progress } from "./progress.ts";
@@ -89,6 +89,7 @@ export interface SearchDeps {
    * the owner's disk, readable without the bot running. Returns the path
    * written. */
   appendRunLog: (entry: RunLogEntry) => string;
+  appendRunReport: (entry: RunLogEntry) => string;
   /** Task 23, database sink: the same run, so the bot can use it (`/last`,
    * and any later feature that wants history) after a restart. */
   recordRun: (r: NewRun) => number;
@@ -130,6 +131,14 @@ export async function handleSearch(
     deps.appendRunLog(entry);
   } catch (error) {
     sinkErrors.push(`run log file: ${(error as Error).message}`);
+  }
+  // Its own try: the readable report failing must be reported as itself, not
+  // as the JSONL failing — the JSONL is the record that matters, and blaming
+  // it for a formatting bug would send the owner looking in the wrong place.
+  try {
+    deps.appendRunReport(entry);
+  } catch (error) {
+    sinkErrors.push(`run report file: ${(error as Error).message}`);
   }
   try {
     deps.recordRun(toNewRun(entry));
@@ -340,6 +349,7 @@ export function createBot(deps: BotDeps): Bot {
             lastDroppedRoleTitles = titles;
           },
           appendRunLog: (entry) => appendRunLog(deps.logDir, entry),
+          appendRunReport: (entry) => appendRunReport(deps.logDir, entry),
           recordRun: (r) => deps.store.recordRun(r),
         },
         { includeSeen },
