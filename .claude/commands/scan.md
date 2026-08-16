@@ -30,9 +30,21 @@ cap, same as a plain `/search`.
    node --experimental-strip-types scripts/candidates.ts
    ```
 
-   If `$ARGUMENTS` is a number, append ` --limit $ARGUMENTS` to that command;
-   if it is empty, run the command exactly as written above and let
-   `profile.maxJudge` apply. (`--all` is available too, mirroring
+   If `$ARGUMENTS` is a number, append ` --limit $ARGUMENTS`. If it is the
+   word `all`, append ` --limit all` — no cap, every screened posting is
+   scored. If it contains `floor N`, append ` --floor N` as well: the floor in
+   profile.yaml is tuned for the PAID path's budget, and this path has none,
+   so widening it here costs nothing but time.
+
+   If `$ARGUMENTS` is empty, run the command exactly as written above and let
+   `profile.maxJudge` apply.
+
+   **On `all`.** It is the honest option but not always the fast one: an
+   uncapped run at floor 5 is currently ~640 postings and roughly 1.4M input
+   tokens of subagent work. The scored record means a capped run is not a
+   lesser run — it is the same sweep, resumed. If the owner wants everything,
+   either let `all` run long, or say so and run `/scan 150` a few times; both
+   reach the same end and the second gives her results to read in between. (`--all` is available too, mirroring
    `/search all`, but only add it if the owner asks for it in so many words.)
 
    The funnel counts (fetched / kept / screened / droppedForRole /

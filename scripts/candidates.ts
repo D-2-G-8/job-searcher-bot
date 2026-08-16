@@ -10,6 +10,12 @@
  *   node --experimental-strip-types scripts/candidates.ts [--limit N] [--all] [--floor N]
  *
  *   --limit N   Score at most N postings this run, overriding profile.maxJudge.
+ *               `--limit all` removes the cap entirely: every screened
+ *               posting is emitted. Meant for the subscription path, where a
+ *               wide run costs no money — but note it is still bounded by
+ *               time and by subscription tokens, so prefer several capped
+ *               runs: the scored record makes each one pick up where the
+ *               last stopped.
  *   --floor N   Override profile.screenFloor for this run only. The floor in
  *               profile.yaml is set to control API SPEND on the paid /search
  *               path; the subscription path spends no money, so it can afford
@@ -208,6 +214,11 @@ function parseArgs(argv: string[]): CandidatesOptions {
     const arg = argv[i];
     if (arg === "--limit") {
       const value = argv[i + 1];
+      if (value === "all") {
+        limit = Number.POSITIVE_INFINITY;
+        i += 1;
+        continue;
+      }
       const n = Number(value);
       if (value === undefined || !Number.isInteger(n) || n <= 0) {
         throw new Error(`--limit requires a positive integer, got ${JSON.stringify(value)}`);
