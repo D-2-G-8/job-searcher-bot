@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import type { Gap } from "../pipeline/gaps.ts";
 import type { Job } from "../pipeline/types.ts";
 import type { UsageTotals } from "../usage/meter.ts";
 
@@ -16,6 +17,14 @@ export interface SeenStore {
    * the lifetime table does not carry that per-run diagnostic across runs,
    * only the token/cost figures it was designed to total. */
   lifetimeUsage(): UsageTotals;
+  /**
+   * The last run's gap report. Held in the database rather than in memory
+   * because the owner restarts the bot routinely during development, and a
+   * restart used to silently discard the gaps — /gaps then answered "no run
+   * yet" for a run that had cost real money minutes earlier.
+   */
+  saveGaps(gaps: Gap[]): void;
+  loadGaps(): Gap[] | null;
   reset(): void;
   close(): void;
 }
@@ -48,7 +57,18 @@ export function openSeenStore(path: string): SeenStore {
       cache_write_tokens INTEGER NOT NULL,
       cost_usd     REAL NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS gaps (
+      id       INTEGER PRIMARY KEY CHECK (id = 1),
+      payload  TEXT NOT NULL,
+      saved_at TEXT NOT NULL
+    );
   `);
+
+  const putGaps = db.prepare(
+    "INSERT INTO gaps (id, payload, saved_at) VALUES (1, ?, ?) " +
+      "ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, saved_at = excluded.saved_at",
+  );
+  const getGaps = db.prepare("SELECT payload FROM gaps WHERE id = 1");
 
   const has = db.prepare("SELECT 1 FROM seen WHERE job_id = ? AND updated_at = ?");
   const insert = db.prepare(
@@ -133,10 +153,26 @@ export function openSeenStore(path: string): SeenStore {
         costUsd: Number(row.cost_usd),
       };
     },
+    saveGaps(gaps) {
+      putGaps.run(JSON.stringify(gaps), new Date().toISOString());
+    },
+    loadGaps() {
+      const row = getGaps.get() as { payload: string } | undefined;
+      if (row === undefined) return null;
+      // A row written by an older or corrupted build must read as "no run yet"
+      // rather than crash the /gaps command.
+      try {
+        const parsed: unknown = JSON.parse(row.payload);
+        return Array.isArray(parsed) ? (parsed as Gap[]) : null;
+      } catch {
+        return null;
+      }
+    },
     reset() {
       // /reset means "forget what you have sent so these postings come round
-      // again" — it does not mean "erase the spend record". The usage table
-      // is deliberately left untouched.
+      // again" — it does not mean "erase the spend record", nor the gap
+      // report, which is advice about her resume rather than a record of what
+      // was sent. The usage and gaps tables are deliberately left untouched.
       clearSeen.run();
       clearScored.run();
     },

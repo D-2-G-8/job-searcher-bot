@@ -139,14 +139,22 @@ export function createBot(deps: BotDeps): Bot {
   const bot = new Bot(deps.token);
   let running = false;
   let suggesting = false;
-  let lastGaps: Gap[] | null = null;
   let lastDroppedRoleTitles: string[] = [];
 
   bot.use(async (ctx, next) => {
     if (!isAllowed(ctx.chat?.id, deps.allowedChatId)) {
+      // Logged too: a command from the wrong chat is otherwise indistinguishable
+      // from a bot that never received it.
+      deps.onStage?.(`ignored a message from chat ${ctx.chat?.id ?? "unknown"}`);
       if (ctx.chat) await ctx.reply(`This bot is private. Your chat id is ${ctx.chat.id}.`);
       return;
     }
+    // Every accepted command is announced before it runs. Without this a
+    // command that produces no visible reply — /gaps with nothing stored, say —
+    // looks identical in the terminal to a bot that never got the message, and
+    // there is no way to tell the two apart from the outside.
+    const text = ctx.message?.text;
+    if (text !== undefined && text.startsWith("/")) deps.onStage?.(`command ${text}`);
     await next();
   });
 
@@ -184,7 +192,7 @@ export function createBot(deps: BotDeps): Bot {
     const meter = createUsageMeter();
     try {
       await handleGaps({
-        gaps: lastGaps,
+        gaps: deps.store.loadGaps(),
         suggest: (gaps) =>
           suggestForGaps(
             deps.runDeps.client,
@@ -225,7 +233,7 @@ export function createBot(deps: BotDeps): Bot {
           ),
           markSent: (jobs) => deps.store.markSent(jobs),
           setGaps: (gaps) => {
-            lastGaps = gaps;
+            deps.store.saveGaps(gaps);
           },
           recordUsage: (usage) => deps.store.recordUsage(usage),
           onStage: deps.onStage,

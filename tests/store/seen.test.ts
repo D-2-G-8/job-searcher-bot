@@ -1,3 +1,7 @@
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { openSeenStore } from "../../src/store/seen.ts";
 import type { Job } from "../../src/pipeline/types.ts";
@@ -194,6 +198,62 @@ describe("usage", () => {
     store.recordUsage(usage({ calls: 1 }));
     store.recordUsage(usage({ calls: 1 }));
     expect(store.lifetimeUsage().calls).toBe(3);
+    store.close();
+  });
+});
+
+describe("gap persistence — /gaps must survive a bot restart", () => {
+  const gaps = [
+    { keyword: "Rust", postings: 12 },
+    { keyword: "Kubernetes", postings: 7 },
+  ];
+
+  it("reads back nothing before any run", () => {
+    const store = openSeenStore(":memory:");
+    expect(store.loadGaps()).toBeNull();
+    store.close();
+  });
+
+  it("round-trips a gap report", () => {
+    const store = openSeenStore(":memory:");
+    store.saveGaps(gaps as never);
+    expect(store.loadGaps()).toEqual(gaps);
+    store.close();
+  });
+
+  it("keeps only the latest run's report", () => {
+    const store = openSeenStore(":memory:");
+    store.saveGaps(gaps as never);
+    store.saveGaps([{ keyword: "Go", postings: 1 }] as never);
+    expect(store.loadGaps()).toEqual([{ keyword: "Go", postings: 1 }]);
+    store.close();
+  });
+
+  it("survives /reset — the report is resume advice, not sent history", () => {
+    const store = openSeenStore(":memory:");
+    store.saveGaps(gaps as never);
+    store.reset();
+    expect(store.loadGaps()).toEqual(gaps);
+    store.close();
+  });
+
+  it("reads a corrupted payload as no-run rather than throwing", () => {
+    // Written through a second connection to the SAME file, so the corrupt row
+    // is genuinely the one loadGaps reads. An in-memory database would give
+    // each connection its own empty copy and the assertion would hold for the
+    // wrong reason.
+    const file = join(mkdtempSync(join(tmpdir(), "seen-")), "s.sqlite");
+    const store = openSeenStore(file);
+    store.saveGaps([{ keyword: "Rust", postings: 12 }] as never);
+    expect(store.loadGaps()).not.toBeNull();
+
+    const raw = new DatabaseSync(file);
+    raw.prepare("UPDATE gaps SET payload = ? WHERE id = 1").run("{not json");
+    raw.close();
+
+    const reopened = openSeenStore(file);
+    expect(reopened.loadGaps()).toBeNull();
+    reopened.close();
     store.close();
   });
 });
