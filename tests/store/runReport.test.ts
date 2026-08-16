@@ -75,3 +75,20 @@ describe("formatRunReport", () => {
     expect(formatRunReport(e)).toContain("ADD TO YOUR RESUME (0):");
   });
 });
+
+describe("the report says which path produced it", () => {
+  it("names the API path and its cost", () => {
+    const out = formatRunReport({ ...entry(), via: "api" } as never);
+    expect(out).toContain("via the Anthropic API");
+    expect(out).toContain("$1.91");
+  });
+
+  it("warns that a subscription run's percentages are not comparable", () => {
+    const out = formatRunReport({ ...entry(), via: "subscription" } as never);
+    expect(out).toContain("subscription");
+    expect(out).toContain("no API spend");
+    // The whole point: without this the owner compares two runs and concludes
+    // the tool is inconsistent.
+    expect(out).toMatch(/lower than an API run/i);
+  });
+});
