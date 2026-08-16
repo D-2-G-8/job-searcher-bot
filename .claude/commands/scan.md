@@ -44,8 +44,13 @@ cap, same as a plain `/search`.
    tokens of subagent work. The scored record means a capped run is not a
    lesser run — it is the same sweep, resumed. If the owner wants everything,
    either let `all` run long, or say so and run `/scan 150` a few times; both
-   reach the same end and the second gives her results to read in between. (`--all` is available too, mirroring
-   `/search all`, but only add it if the owner asks for it in so many words.)
+   reach the same end and the second gives her results to read in between.
+
+   Do not confuse `--limit all` with `--all`. `--limit all` removes the cap on
+   how many postings this run scores. `--all` re-scores postings already
+   scored against the current inventory, mirroring `/search all` — add it only
+   if she asks for a re-scan in so many words, since it spends work on answers
+   already on disk.
 
    The funnel counts (fetched / kept / screened / droppedForRole /
    alreadyScored / droppedForBudget / final candidate count) are printed to
