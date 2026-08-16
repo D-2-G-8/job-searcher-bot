@@ -608,3 +608,62 @@ content changes, which is what D-6's dedup key actually needs — a value that
 moves on edit, not a timestamp specifically. An Ashby posting therefore
 resurfaces in `/search` when its content changes, not when a clock moves;
 Greenhouse postings continue to resurface on `updated_at` as before.
+
+---
+
+# AMENDMENT 5 — a role filter, because D-8's chosen mechanism no longer exists
+
+Date: 2026-08-16
+Amends: D-8 (both the original and the "unchanged" note in Amendment 1)
+
+## Why this amendment exists
+
+D-8 decided that unwanted *kinds of work* are penalised rather than filtered,
+and gave a reason that was right at the time: a penalised posting stays visible
+with its reason attached, whereas a filtered one disappears silently.
+
+Amendment 1 deleted the mechanism that decision rested on. With the rubric
+replaced by arithmetic keyword coverage there is no "role type" criterion left
+to penalise anything, and Amendment 1 said so explicitly. What it could not
+foresee was the scale: at one board the leftover was noise, but across twenty
+boards **600 of the 1,435 postings that reach scoring are other professions** —
+sales, recruiting, marketing, legal, design, clinical roles. They are not
+penalised, because nothing penalises any more. They simply queue for a
+per-run budget of thirty and cost roughly $60 of a $141 full sweep to be told
+what their titles already say.
+
+So D-8's intent survives and its mechanism does not. This amendment restores
+the intent with the only mechanism still standing.
+
+## Decisions
+
+**D-17. A posting whose title names a different profession is filtered, and the
+filter reads the title only.**
+Not the body: a backend posting that mentions "partner with our sales team" is a
+backend posting. Reading the body would recreate the stop-word failure D-8 was
+written to prevent, where a word appearing anywhere silently removes a match.
+
+**D-18. The role filter never reads skills, seniority, or location.**
+- *Skills* remain governed by D-7: a tool the owner does not know lowers her
+  coverage and appears in the missing list. It never excludes.
+- *Seniority* is deliberately excluded from this filter. Measured: 574 of 846
+  engineering titles carry no seniority word at all, and the single most common
+  is a bare "Software Engineer" (126 postings) — which at Anthropic and OpenAI
+  is the owner's target level. A title-based seniority filter would discard
+  precisely the postings this tool exists to find. Narrowing beyond profession
+  is done by raising the keyword-coverage floor, which is the owner's own
+  metric and does not depend on how a company names its grades.
+- *Location* remains a label under D-3, re-measured at twenty sources: a hard
+  location filter would remove 119 of 1,435, or 8%.
+
+**D-19. Compensation is not a filter, because the data does not exist.**
+Measured across 1,770 postings on eight large Ashby boards: **zero** publish
+compensation. The API field is present and empty. Any salary filter would
+therefore be a filter on whether a company chose to disclose, not on pay.
+
+**D-20. What the filter drops is reported, never silent.**
+This is the half of D-8's reasoning that still holds. The run reports how many
+postings the role filter removed, and `/status` can list the titles it dropped
+most recently, so a filter that is too aggressive is visible to the owner rather
+than discovered by absence. A rule that removes work must be auditable by the
+person whose work it removes.
