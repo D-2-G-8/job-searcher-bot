@@ -27,12 +27,13 @@ cap, same as a plain `/search`.
 1. **Fetch, filter, screen.** Run:
 
    ```
-   node --experimental-strip-types scripts/candidates.ts$LIMIT_FLAG
+   node --experimental-strip-types scripts/candidates.ts
    ```
 
-   where `$LIMIT_FLAG` is ` --limit $ARGUMENTS` if an argument was given,
-   otherwise nothing. (`--all` is available too, mirroring `/search all`, if
-   the owner asks for it explicitly — do not add it unless asked.)
+   If `$ARGUMENTS` is a number, append ` --limit $ARGUMENTS` to that command;
+   if it is empty, run the command exactly as written above and let
+   `profile.maxJudge` apply. (`--all` is available too, mirroring
+   `/search all`, but only add it if the owner asks for it in so many words.)
 
    The funnel counts (fetched / kept / screened / droppedForRole /
    alreadyScored / droppedForBudget / final candidate count) are printed to
