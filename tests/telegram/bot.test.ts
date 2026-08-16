@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createBot, handleGaps, handleSearch, isAllowed } from "../../src/telegram/bot.ts";
 import { formatGaps } from "../../src/telegram/format.ts";
@@ -5,6 +8,10 @@ import { loadKeywords } from "../../src/keywords/loadKeywords.ts";
 import { openSeenStore } from "../../src/store/seen.ts";
 import type { ScoredJob } from "../../src/pipeline/types.ts";
 import type { Suggestion } from "../../src/pipeline/suggest.ts";
+
+function tempLogDir(): string {
+  return mkdtempSync(join(tmpdir(), "runlog-"));
+}
 
 describe("isAllowed", () => {
   it("accepts the configured chat", () => expect(isAllowed(12345, 12345)).toBe(true));
@@ -68,10 +75,17 @@ function harness(over: Record<string, unknown> = {}) {
   const setGaps = vi.fn();
   const recordUsage = vi.fn();
   const setDroppedRoleTitles = vi.fn();
+  const appendRunLog = vi.fn((_entry: unknown) => "/tmp/runs-2026-08-16.jsonl");
+  const recordRun = vi.fn((_r: unknown) => 1);
   return {
-    sendCard, markSent, setGaps, recordUsage, setDroppedRoleTitles,
+    sendCard, markSent, setGaps, recordUsage, setDroppedRoleTitles, appendRunLog, recordRun,
     deps: {
-      run: vi.fn(async () => ({ sent: [scored], summary, gaps: [{ keyword: "Rust", postings: 3 }] })),
+      run: vi.fn(async () => ({
+        sent: [scored],
+        scored: [scored],
+        summary,
+        gaps: [{ keyword: "Rust", postings: 3 }],
+      })),
       sendCard,
       progress: {
         start: vi.fn(async () => {}),
@@ -82,6 +96,8 @@ function harness(over: Record<string, unknown> = {}) {
       setGaps,
       recordUsage,
       setDroppedRoleTitles,
+      appendRunLog,
+      recordRun,
       ...over,
     },
   };
@@ -122,7 +138,7 @@ describe("handleSearch", () => {
       if (text.includes(scored.job.url)) throw new Error("rate limited");
     });
     const { deps, markSent } = harness({
-      run: vi.fn(async () => ({ sent: [scored, scored2], summary, gaps: [] })),
+      run: vi.fn(async () => ({ sent: [scored, scored2], scored: [scored, scored2], summary, gaps: [] })),
       sendCard,
     });
 
@@ -145,6 +161,7 @@ describe("handleSearch", () => {
     const { deps, setDroppedRoleTitles } = harness({
       run: vi.fn(async () => ({
         sent: [scored],
+        scored: [scored],
         summary: { ...summary, droppedForRole: 2, droppedRoleTitles: ["Account Executive", "Product Manager"] },
         gaps: [],
       })),
@@ -162,7 +179,7 @@ describe("handleSearch", () => {
 
   it("still sends the summary when nothing matched", async () => {
     const { deps, sendCard } = harness({
-      run: vi.fn(async () => ({ sent: [], summary: { ...summary, below: 5 }, gaps: [] })),
+      run: vi.fn(async () => ({ sent: [], scored: [], summary: { ...summary, below: 5 }, gaps: [] })),
     });
     await handleSearch(deps as any, { includeSeen: false });
     expect(sendCard).toHaveBeenCalledTimes(1);
@@ -187,7 +204,7 @@ describe("handleSearch", () => {
     const run = vi.fn(async (opts: { onStage: (l: string) => void }) => {
       opts.onStage("Fetching postings…");
       opts.onStage("Scoring postings… 1/1 · 0 in / 0 out · ~$0.00");
-      return { sent: [scored], summary, gaps: [] };
+      return { sent: [scored], scored: [scored], summary, gaps: [] };
     });
     const { deps } = harness({ run, onStage: (l: string) => labels.push(l) });
     await handleSearch(deps as any, { includeSeen: false });
@@ -205,6 +222,71 @@ describe("handleSearch", () => {
     await expect(handleSearch(deps as any, { includeSeen: false })).resolves.toBeUndefined();
 
     expect(markSent).toHaveBeenCalledWith([scored.job]);
+  });
+
+  it("writes both sinks once, before delivery, with every scored posting — not only the ones sent (Task 23)", async () => {
+    const order: string[] = [];
+    const appendRunLog = vi.fn((_entry: unknown) => {
+      order.push("appendRunLog");
+      return "/tmp/runs-2026-08-16.jsonl";
+    });
+    const recordRun = vi.fn((_r: unknown) => {
+      order.push("recordRun");
+      return 1;
+    });
+    const sendCard = vi.fn(async (_text: string) => {
+      order.push("sendCard");
+    });
+    const belowJob: ScoredJob = { ...scored2, band: "below", coverage: { ...scored2.coverage, percent: 10 } };
+    const { deps } = harness({
+      appendRunLog,
+      recordRun,
+      sendCard,
+      run: vi.fn(async () => ({ sent: [scored], scored: [scored, belowJob], summary, gaps: [] })),
+    });
+
+    await handleSearch(deps as any, { includeSeen: false });
+
+    expect(appendRunLog).toHaveBeenCalledTimes(1);
+    expect(recordRun).toHaveBeenCalledTimes(1);
+    // Both sinks ran before any card was delivered.
+    expect(order.slice(0, 2)).toEqual(expect.arrayContaining(["appendRunLog", "recordRun"]));
+    expect(order.indexOf("sendCard")).toBeGreaterThan(1);
+
+    const entry = appendRunLog.mock.calls[0]![0] as any;
+    // The below-band posting is in the entry even though it was never sent.
+    expect(entry.results.map((r: any) => r.jobId)).toEqual([scored.job.id, belowJob.job.id]);
+    expect(entry.results.find((r: any) => r.jobId === belowJob.job.id).band).toBe("below");
+
+    const dbRun = recordRun.mock.calls[0]![0] as any;
+    expect(dbRun.results.map((r: any) => r.jobId)).toEqual([scored.job.id, belowJob.job.id]);
+  });
+
+  it("a run-log sink failure is reported in the summary but does not stop delivery (Task 23)", async () => {
+    const appendRunLog = vi.fn(() => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+    const { deps, sendCard, markSent } = harness({ appendRunLog });
+
+    await handleSearch(deps as any, { includeSeen: false });
+
+    // Delivery and marking-as-sent still happened despite the sink failure.
+    expect(markSent).toHaveBeenCalledWith([scored.job]);
+    const summaryText = sendCard.mock.calls.at(-1)![0] as string;
+    expect(summaryText).toContain("ENOSPC");
+  });
+
+  it("a database sink failure is likewise reported and does not stop delivery (Task 23)", async () => {
+    const recordRun = vi.fn(() => {
+      throw new Error("database is locked");
+    });
+    const { deps, sendCard, markSent } = harness({ recordRun });
+
+    await handleSearch(deps as any, { includeSeen: false });
+
+    expect(markSent).toHaveBeenCalledWith([scored.job]);
+    const summaryText = sendCard.mock.calls.at(-1)![0] as string;
+    expect(summaryText).toContain("database is locked");
   });
 });
 
@@ -316,10 +398,12 @@ aliases: {}
       .fn()
       .mockResolvedValue({ parsed_output: { suggestions: [] }, stop_reason: "stop" });
     const store = openSeenStore(":memory:");
+    const logDir = tempLogDir();
     const bot = createBot({
       token: "123:FAKE",
       allowedChatId: 5,
       store,
+      logDir,
       runDeps: {
         sources: [{ id: "s", company: "Acme", escapeDepth: 2, fetch: async () => jobs }],
         profile: profileOverride ?? fakeProfile(),
@@ -354,7 +438,7 @@ aliases: {}
       return prev(method, payload, signal);
     });
 
-    return { bot, calls, store, parse };
+    return { bot, calls, store, parse, logDir };
   }
 
   async function send(bot: ReturnType<typeof createBot>, text: string) {
@@ -463,6 +547,42 @@ aliases: {}
     await send(bot, "/gaps");
     const prompt = parse.mock.calls.at(-1)![0].messages[0].content as string;
     expect(prompt).toContain("English");
+    store.close();
+  });
+
+  it("/last says so plainly before any run", async () => {
+    const { bot, calls, store } = harnessBot();
+    await send(bot, "/last");
+    expect(replies(calls)[0]).toContain("No run recorded yet");
+    store.close();
+  });
+
+  it("/search writes a real JSONL line to logDir and records the run in the database (Task 23)", async () => {
+    const { bot, store, logDir } = harnessBot();
+    await send(bot, "/search");
+
+    expect(store.runCount()).toBe(1);
+    const persisted = store.lastRun();
+    expect(persisted).not.toBeNull();
+    expect(persisted!.results).toHaveLength(1);
+    expect(persisted!.results[0]!.percent).toBe(10);
+
+    const path = join(logDir, `runs-${persisted!.startedAt.slice(0, 10)}.jsonl`);
+    const parsed = JSON.parse(readFileSync(path, "utf8").trim());
+    expect(parsed.results).toHaveLength(1);
+    expect(parsed.results[0].coverage.missing).toEqual(["Rust"]);
+    store.close();
+  });
+
+  it("/last reports the most recent run, best first, and points at the log file", async () => {
+    const { bot, calls, store, logDir } = harnessBot(undefined, [rawJob("1"), rawJob("2")]);
+    await send(bot, "/search");
+    await send(bot, "/last");
+
+    const reply = replies(calls).at(-1)!;
+    expect(reply).toContain("10%");
+    expect(reply).toContain("Full detail:");
+    expect(reply).toContain(logDir);
     store.close();
   });
 });

@@ -33,6 +33,10 @@ export interface RunOptions {
 
 export interface RunOutcome {
   sent: ScoredJob[];
+  /** Task 23: every posting that got a coverage result this run, each
+   * carrying its band — including "below" — so the caller can persist the
+   * full record rather than only what cleared the bar. */
+  scored: ScoredJob[];
   summary: RunSummary;
   gaps: Gap[];
 }
@@ -127,10 +131,11 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
     fingerprint,
   );
 
-  const { sent, belowCount } = rank(scored, deps.profile);
+  const { sent, belowCount, banded } = rank(scored, deps.profile);
 
   return {
     sent,
+    scored: banded,
     // D-11: gaps come from everything scored, not only what cleared the bar.
     // A posting at 10% is the richest source of "what am I missing" there is.
     gaps: aggregateGaps(scored.map((s) => s.coverage)),

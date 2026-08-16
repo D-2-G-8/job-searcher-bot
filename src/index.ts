@@ -23,6 +23,9 @@ const inventory = loadKeywords(readFileSync(here("../config/keywords.yaml"), "ut
 const sources = loadSources(readFileSync(here("../config/sources.yaml"), "utf8"));
 
 const store = openSeenStore(here("../seen.sqlite").pathname);
+// Task 23: every run's log lands here, beside the database — the primary
+// deliverable, readable with cat/jq without the bot running.
+const logDir = here("../logs").pathname;
 // The spec requires model errors and rate limits to be retried with backoff.
 // The Anthropic SDK already does this (`maxRetries` defaults to 2, covering
 // 429s and 5xxs) — deliberately not overridden here, and deliberately not
@@ -43,6 +46,7 @@ const bot = createBot({
   runDeps: { sources, profile, inventory, store, client },
   store,
   onStage: logStageToTerminal,
+  logDir,
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

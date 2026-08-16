@@ -53,6 +53,22 @@ describe("rank", () => {
   });
 
   it("returns an empty result without throwing when nothing was scored", () => {
-    expect(rank([], profile)).toEqual({ sent: [], belowCount: 0 });
+    expect(rank([], profile)).toEqual({ sent: [], belowCount: 0, banded: [] });
+  });
+
+  it("returns every scored posting in banded, including below-band ones and ones dropped from sent by topN (Task 23)", () => {
+    const { banded } = rank(
+      [entry("a", 99), entry("b", 98), entry("c", 97), entry("d", 96), entry("e", 10)],
+      profile,
+    );
+    // topN is 3, so "d" is cut from `sent` and "e" never clears the bar —
+    // both must still appear in `banded`, each carrying its own band.
+    expect(banded.map((s) => [s.job.id, s.band])).toEqual([
+      ["a", "apply"],
+      ["b", "apply"],
+      ["c", "apply"],
+      ["d", "apply"],
+      ["e", "below"],
+    ]);
   });
 });

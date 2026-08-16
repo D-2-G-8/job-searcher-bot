@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { openSeenStore } from "../../src/store/seen.ts";
-import type { Job } from "../../src/pipeline/types.ts";
+import type { NewRun, PersistedRunResult } from "../../src/store/seen.ts";
+import type { Coverage, Job, RunSummary } from "../../src/pipeline/types.ts";
 import type { UsageTotals } from "../../src/usage/meter.ts";
 
 function usage(over: Partial<UsageTotals> = {}): UsageTotals {
@@ -33,6 +34,56 @@ function job(id: string, updatedAt = "2026-08-01T00:00:00Z"): Job {
     language: "en",
     departments: [],
     updatedAt,
+  };
+}
+
+function runSummary(over: Partial<RunSummary> = {}): RunSummary {
+  return {
+    fetched: 30,
+    filtered: 30,
+    droppedForRole: 0,
+    droppedRoleTitles: [],
+    alreadySent: 0,
+    screened: 30,
+    alreadyScored: 0,
+    droppedForBudget: 0,
+    judged: 30,
+    unscored: 0,
+    below: 28,
+    sourceErrors: [],
+    modelErrors: [],
+    usage: usage(),
+    ...over,
+  };
+}
+
+function runResult(over: Partial<PersistedRunResult> = {}): PersistedRunResult {
+  const coverage: Coverage = {
+    required: ["Kafka", "PostgreSQL"],
+    matched: [{ required: "Kafka", creditedTo: "Kafka", via: "exact" }],
+    missing: ["PostgreSQL"],
+    percent: 50,
+  };
+  return {
+    jobId: "s:1",
+    title: "Staff Software Engineer",
+    company: "Anthropic",
+    url: "https://example.com/1",
+    percent: 50,
+    band: "below",
+    coverage,
+    ...over,
+  };
+}
+
+function newRun(over: Partial<NewRun> = {}): NewRun {
+  return {
+    startedAt: "2026-08-16T10:00:00Z",
+    finishedAt: "2026-08-16T10:05:00Z",
+    summary: runSummary(),
+    usage: usage(),
+    results: [runResult()],
+    ...over,
   };
 }
 
@@ -255,5 +306,115 @@ describe("gap persistence — /gaps must survive a bot restart", () => {
     expect(reopened.loadGaps()).toBeNull();
     reopened.close();
     store.close();
+  });
+});
+
+describe("persisted runs (Task 23) — nothing a run paid for may be lost", () => {
+  it("reports no run before anything is recorded", () => {
+    const store = openSeenStore(":memory:");
+    expect(store.lastRun()).toBeNull();
+    expect(store.runCount()).toBe(0);
+    store.close();
+  });
+
+  it("returns the assigned run id", () => {
+    const store = openSeenStore(":memory:");
+    const id = store.recordRun(newRun());
+    expect(id).toBeGreaterThan(0);
+    store.close();
+  });
+
+  it("round-trips a run's summary, usage and every result, coverage included", () => {
+    const store = openSeenStore(":memory:");
+    const results = [
+      runResult({ jobId: "s:1", percent: 34, band: "below" }),
+      runResult({ jobId: "s:2", percent: 96, band: "apply" }),
+    ];
+    store.recordRun(newRun({ results }));
+
+    const last = store.lastRun();
+    expect(last).not.toBeNull();
+    expect(last!.summary).toEqual(runSummary());
+    expect(last!.usage).toEqual(usage());
+    expect(last!.results).toEqual(results);
+    store.close();
+  });
+
+  it("never abbreviates a required-keyword list in the database copy either", () => {
+    const store = openSeenStore(":memory:");
+    const required = Array.from({ length: 80 }, (_, i) => `kw-${i}`);
+    store.recordRun(
+      newRun({
+        results: [
+          runResult({
+            coverage: { required, matched: [], missing: required, percent: 0 },
+          }),
+        ],
+      }),
+    );
+    expect(store.lastRun()!.results[0]!.coverage.required).toHaveLength(80);
+  });
+
+  it("keeps matched[].via, the credit that tells the model apart from an exact hit", () => {
+    const store = openSeenStore(":memory:");
+    store.recordRun(
+      newRun({
+        results: [
+          runResult({
+            coverage: {
+              required: ["Kubernetes"],
+              matched: [{ required: "Kubernetes", creditedTo: "K8s", via: "model" }],
+              missing: [],
+              percent: 100,
+            },
+          }),
+        ],
+      }),
+    );
+    expect(store.lastRun()!.results[0]!.coverage.matched[0]!.via).toBe("model");
+  });
+
+  it("reports lastRun as the most recently recorded run, not the first", () => {
+    const store = openSeenStore(":memory:");
+    store.recordRun(newRun({ startedAt: "2026-08-15T00:00:00Z" }));
+    store.recordRun(newRun({ startedAt: "2026-08-16T00:00:00Z" }));
+    expect(store.lastRun()!.startedAt).toBe("2026-08-16T00:00:00Z");
+    expect(store.runCount()).toBe(2);
+    store.close();
+  });
+
+  it("is not cleared by reset() — a run is what she paid for, not what she has sent", () => {
+    const store = openSeenStore(":memory:");
+    store.recordRun(newRun());
+    store.reset();
+    expect(store.lastRun()).not.toBeNull();
+    expect(store.runCount()).toBe(1);
+    store.close();
+  });
+
+  it("writes the run and all its results atomically: a failed result insert must not leave the run row orphaned", () => {
+    const store = openSeenStore(":memory:");
+    const duplicateJobId = [runResult({ jobId: "s:1" }), runResult({ jobId: "s:1" })];
+    expect(() => store.recordRun(newRun({ results: duplicateJobId }))).toThrow();
+    // The run row from the failed transaction must not have been committed —
+    // a run half-written is worse than one not written, because it reads as
+    // complete.
+    expect(store.runCount()).toBe(0);
+    expect(store.lastRun()).toBeNull();
+    store.close();
+  });
+
+  it("survives a restart: a run recorded before close() is readable from a reopened handle on the same file", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "seen-")), "s.sqlite");
+    const store = openSeenStore(file);
+    const results = [runResult({ jobId: "s:1", percent: 34 })];
+    store.recordRun(newRun({ results }));
+    store.saveGaps([{ keyword: "Rust", postings: 12 }]);
+    store.close();
+
+    const reopened = openSeenStore(file);
+    expect(reopened.lastRun()!.results).toEqual(results);
+    expect(reopened.loadGaps()).toEqual([{ keyword: "Rust", postings: 12 }]);
+    reopened.close();
   });
 });

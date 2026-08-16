@@ -1,6 +1,7 @@
 import type { Gap } from "../pipeline/gaps.ts";
 import type { Suggestion } from "../pipeline/suggest.ts";
 import type { LocationTag, RunSummary, ScoredJob } from "../pipeline/types.ts";
+import type { PersistedRun } from "../store/seen.ts";
 import type { UsageTotals } from "../usage/meter.ts";
 
 export function formatLocationTags(tags: LocationTag[]): string {
@@ -153,6 +154,31 @@ export function formatGaps(gaps: Gap[], limit: number): string {
       "the inventory is a claim about the resume, and an interview will test it.",
   );
 
+  return lines.join("\n");
+}
+
+/**
+ * Task 23: the most recent run's cost and a best-first line per scored
+ * posting. Capped at `limit` (Telegram's 4096-character message limit) —
+ * the file named on the last line is the complete record; this message is
+ * a pointer to it.
+ */
+export function formatLastRun(run: PersistedRun, logPath: string, limit: number): string {
+  const sorted = [...run.results].sort((a, b) => b.percent - a.percent);
+  const shown = sorted.slice(0, limit);
+
+  const lines = [
+    `Last run: ${run.startedAt} → ${run.finishedAt}`,
+    formatUsageLine(run.usage),
+    "",
+    ...shown.map((r) => `${r.percent}% · ${r.title} · ${r.company}`),
+  ];
+
+  if (sorted.length > shown.length) {
+    lines.push(`…and ${sorted.length - shown.length} more.`);
+  }
+
+  lines.push("", `Full detail: ${logPath}`);
   return lines.join("\n");
 }
 

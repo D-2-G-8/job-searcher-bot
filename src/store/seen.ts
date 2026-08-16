@@ -1,7 +1,37 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Gap } from "../pipeline/gaps.ts";
-import type { Job } from "../pipeline/types.ts";
+import type { Band, Coverage, Job, RunSummary } from "../pipeline/types.ts";
 import type { UsageTotals } from "../usage/meter.ts";
+
+/** One scored posting as persisted in `run_results` — the DB record intentionally
+ * omits `location` (not in the schema; the JSONL file carries it) and holds
+ * `percent` alongside the full `coverage` so it can be queried without
+ * parsing JSON. */
+export interface PersistedRunResult {
+  jobId: string;
+  title: string;
+  company: string;
+  url: string;
+  percent: number;
+  band: Band;
+  coverage: Coverage;
+}
+
+/** The shape handed to `recordRun` — everything needed to insert a run and
+ * its results in one transaction. `runs.id` is assigned by the database, so
+ * this type never carries one. */
+export interface NewRun {
+  startedAt: string;
+  finishedAt: string;
+  summary: RunSummary;
+  usage: UsageTotals;
+  results: PersistedRunResult[];
+}
+
+/** A run as read back by `lastRun`, `id` included. */
+export interface PersistedRun extends NewRun {
+  id: number;
+}
 
 export interface SeenStore {
   filterNew(jobs: Job[]): Job[];
@@ -25,6 +55,17 @@ export interface SeenStore {
    */
   saveGaps(gaps: Gap[]): void;
   loadGaps(): Gap[] | null;
+  /**
+   * Task 23: persists a run and every one of its results in a single
+   * transaction — a run half-written is worse than one not written, because
+   * it reads as complete. Returns the assigned run id.
+   */
+  recordRun(r: NewRun): number;
+  /** The most recently recorded run, with its results, or null before any
+   * run has ever been recorded. */
+  lastRun(): PersistedRun | null;
+  /** How many runs have ever been recorded. */
+  runCount(): number;
   reset(): void;
   close(): void;
 }
@@ -62,6 +103,30 @@ export function openSeenStore(path: string): SeenStore {
       payload  TEXT NOT NULL,
       saved_at TEXT NOT NULL
     );
+
+    -- Task 23: every run, and every posting it scored — the database's copy
+    -- of what the JSONL file also holds, so the bot itself (e.g. /last) can
+    -- read history back without touching the filesystem. Neither table is
+    -- cleared by reset(): /reset means "forget what you have sent", not
+    -- "erase what I paid for".
+    CREATE TABLE IF NOT EXISTS runs (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      started_at   TEXT NOT NULL,
+      finished_at  TEXT NOT NULL,
+      summary      TEXT NOT NULL,
+      usage        TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS run_results (
+      run_id    INTEGER NOT NULL REFERENCES runs(id),
+      job_id    TEXT NOT NULL,
+      title     TEXT NOT NULL,
+      company   TEXT NOT NULL,
+      url       TEXT NOT NULL,
+      percent   INTEGER NOT NULL,
+      band      TEXT NOT NULL,
+      coverage  TEXT NOT NULL,
+      PRIMARY KEY (run_id, job_id)
+    );
   `);
 
   const putGaps = db.prepare(
@@ -85,6 +150,21 @@ export function openSeenStore(path: string): SeenStore {
   );
   const countScored = db.prepare("SELECT COUNT(*) AS n FROM scored");
   const clearScored = db.prepare("DELETE FROM scored");
+
+  const insertRun = db.prepare(
+    "INSERT INTO runs (started_at, finished_at, summary, usage) VALUES (?, ?, ?, ?)",
+  );
+  const insertRunResult = db.prepare(
+    "INSERT INTO run_results (run_id, job_id, title, company, url, percent, band, coverage) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  const getLastRun = db.prepare(
+    "SELECT id, started_at, finished_at, summary, usage FROM runs ORDER BY id DESC LIMIT 1",
+  );
+  const getRunResults = db.prepare(
+    "SELECT job_id, title, company, url, percent, band, coverage FROM run_results WHERE run_id = ?",
+  );
+  const countRuns = db.prepare("SELECT COUNT(*) AS n FROM runs");
 
   const insertUsage = db.prepare(
     "INSERT INTO usage (recorded_at, calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd) " +
@@ -168,11 +248,79 @@ export function openSeenStore(path: string): SeenStore {
         return null;
       }
     },
+    recordRun(r) {
+      // A run half-written is worse than one not written — it reads as
+      // complete. Roll back and rethrow rather than leave a partial row set.
+      db.exec("BEGIN");
+      try {
+        const info = insertRun.run(
+          r.startedAt,
+          r.finishedAt,
+          JSON.stringify(r.summary),
+          JSON.stringify(r.usage),
+        );
+        const runId = Number(info.lastInsertRowid);
+        for (const result of r.results) {
+          insertRunResult.run(
+            runId,
+            result.jobId,
+            result.title,
+            result.company,
+            result.url,
+            result.percent,
+            result.band,
+            JSON.stringify(result.coverage),
+          );
+        }
+        db.exec("COMMIT");
+        return runId;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    lastRun() {
+      const row = getLastRun.get() as
+        | { id: number | bigint; started_at: string; finished_at: string; summary: string; usage: string }
+        | undefined;
+      if (row === undefined) return null;
+
+      const rows = getRunResults.all(row.id) as {
+        job_id: string;
+        title: string;
+        company: string;
+        url: string;
+        percent: number | bigint;
+        band: string;
+        coverage: string;
+      }[];
+
+      return {
+        id: Number(row.id),
+        startedAt: row.started_at,
+        finishedAt: row.finished_at,
+        summary: JSON.parse(row.summary) as RunSummary,
+        usage: JSON.parse(row.usage) as UsageTotals,
+        results: rows.map((rr) => ({
+          jobId: rr.job_id,
+          title: rr.title,
+          company: rr.company,
+          url: rr.url,
+          percent: Number(rr.percent),
+          band: rr.band as Band,
+          coverage: JSON.parse(rr.coverage) as Coverage,
+        })),
+      };
+    },
+    runCount() {
+      return Number((countRuns.get() as { n: number }).n);
+    },
     reset() {
       // /reset means "forget what you have sent so these postings come round
       // again" — it does not mean "erase the spend record", nor the gap
       // report, which is advice about her resume rather than a record of what
-      // was sent. The usage and gaps tables are deliberately left untouched.
+      // was sent. The usage, gaps, runs and run_results tables are
+      // deliberately left untouched: a run is what she paid for.
       clearSeen.run();
       clearScored.run();
     },

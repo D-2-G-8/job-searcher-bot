@@ -1,5 +1,6 @@
 import type { Lang } from "../profile/types.ts";
 import type { UsageTotals } from "../usage/meter.ts";
+import type { Gap } from "./gaps.ts";
 
 export type LocationTag = "remote" | "usa" | "portugal" | "europe-onsite" | "other";
 
@@ -60,4 +61,30 @@ export interface RunSummary {
   modelErrors: string[];
   /** Tokens spent and estimated cost across every model call this run made. */
   usage: UsageTotals;
+}
+
+/**
+ * Task 23: the entire product of a run's spend, kept on disk so it is never
+ * discarded when the cards are sent. One line per run in the JSONL file this
+ * is written to (see store/runLog.ts).
+ */
+export interface RunLogEntry {
+  startedAt: string;
+  finishedAt: string;
+  summary: RunSummary;
+  usage: UsageTotals;
+  /** EVERY posting that got a coverage result this run, not only the ones sent. */
+  results: {
+    jobId: string;
+    title: string;
+    company: string;
+    url: string;
+    location: string;
+    band: Band;
+    /** Persisted whole — required, matched[].via and all — so the owner can
+     * audit what the model treated as a required keyword without spending
+     * again to re-derive it. */
+    coverage: Coverage;
+  }[];
+  gaps: Gap[];
 }

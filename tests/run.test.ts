@@ -1,8 +1,12 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { runSearch } from "../src/run.ts";
 import { openSeenStore } from "../src/store/seen.ts";
+import { appendRunLog } from "../src/store/runLog.ts";
 import { inventoryFingerprint, loadKeywords } from "../src/keywords/loadKeywords.ts";
-import type { Coverage } from "../src/pipeline/types.ts";
+import type { Coverage, RunLogEntry } from "../src/pipeline/types.ts";
 import type { Profile } from "../src/profile/types.ts";
 import type { RawJob } from "../src/sources/types.ts";
 
@@ -227,6 +231,31 @@ describe("runSearch", () => {
     expect(summary.modelErrors).toEqual(["extract: 429 rate limited"]);
   });
 
+  it("returns every scored posting via `scored`, even when nothing clears the band (Task 23)", async () => {
+    // The owner's actual case today: 30 postings scored, none sent, and
+    // before this task everything but the counts was discarded.
+    const many = Array.from({ length: 30 }, (_, i) => raw(String(i)));
+    const d = deps({
+      sources: [sourceOf(many)],
+      profile: { ...profile, maxJudge: 30 },
+      scoreFn: async () => coverage(10, ["Rust"]),
+    }) as any;
+    const { sent, scored } = await runSearch(d, opts);
+    expect(sent).toHaveLength(0);
+    expect(scored).toHaveLength(30);
+    expect(scored.every((s: any) => s.band === "below")).toBe(true);
+  });
+
+  it("keeps `scored` covering postings dropped from `sent` by topN, not only the below-band ones (Task 23)", async () => {
+    const d = deps({
+      profile: { ...profile, topN: 1 },
+      scoreFn: async () => coverage(96),
+    }) as any;
+    const { sent, scored } = await runSearch(d, opts);
+    expect(sent).toHaveLength(1);
+    expect(scored).toHaveLength(2);
+  });
+
   it("aggregates gaps across every scored posting, including ones below the bar", async () => {
     const d = deps({ scoreFn: async () => coverage(10, ["Rust", "Go"]) }) as any;
     const { sent, gaps } = await runSearch(d, opts);
@@ -345,5 +374,71 @@ aliases: {}
     // usage — 1000 input tokens across the two 500-token calls.
     expect(progressLabels.at(-1)).toContain("1k in");
     expect(progressLabels.at(-1)).toMatch(/~\$\d+\.\d{2}/);
+  });
+});
+
+describe("run persistence survives a restart (Task 23, Step 7)", () => {
+  it("a stubbed run's file and database records both survive closing and reopening the store — the property the owner actually asked for", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "seen-")), "s.sqlite");
+    const logDir = mkdtempSync(join(tmpdir(), "runlog-"));
+    const store = openSeenStore(file);
+
+    const d = deps({ store, scoreFn: async () => coverage(10, ["Rust", "Go"]) }) as any;
+    const outcome = await runSearch(d, opts);
+
+    // This mirrors exactly what bot.ts does: one RunLogEntry, handed to both
+    // sinks, built from runSearch's own `scored` (every posting, not only
+    // `sent`) — nothing here re-derives from a re-read of either sink.
+    const entry: RunLogEntry = {
+      startedAt: "2026-08-16T10:00:00Z",
+      finishedAt: "2026-08-16T10:05:00Z",
+      summary: outcome.summary,
+      usage: outcome.summary.usage,
+      gaps: outcome.gaps,
+      results: outcome.scored.map((s) => ({
+        jobId: s.job.id,
+        title: s.job.title,
+        company: s.job.company,
+        url: s.job.url,
+        location: s.job.location,
+        band: s.band,
+        coverage: s.coverage,
+      })),
+    };
+
+    const path = appendRunLog(logDir, entry);
+    store.recordRun({
+      startedAt: entry.startedAt,
+      finishedAt: entry.finishedAt,
+      summary: entry.summary,
+      usage: entry.usage,
+      results: entry.results.map((r) => ({
+        jobId: r.jobId,
+        title: r.title,
+        company: r.company,
+        url: r.url,
+        percent: r.coverage.percent,
+        band: r.band,
+        coverage: r.coverage,
+      })),
+    });
+    store.saveGaps(outcome.gaps);
+    store.close();
+
+    // Restart: a fresh handle on the same file, as index.ts opens on boot.
+    const reopened = openSeenStore(file);
+    const persisted = reopened.lastRun();
+    expect(persisted).not.toBeNull();
+    expect(persisted!.results).toHaveLength(2);
+    expect(reopened.loadGaps()).toEqual(outcome.gaps);
+    reopened.close();
+
+    // The JSONL file is the primary deliverable: it must parse and hold
+    // every scored posting independent of the database entirely.
+    const parsed = JSON.parse(readFileSync(path, "utf8").trim());
+    expect(parsed.results).toHaveLength(2);
+    expect(parsed.results.map((r: { jobId: string }) => r.jobId).sort()).toEqual(
+      outcome.scored.map((s) => s.job.id).sort(),
+    );
   });
 });
