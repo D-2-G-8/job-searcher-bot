@@ -7,9 +7,15 @@
  * agents (`.claude/agents/posting-extractor.md`) in place of a paid API call.
  *
  * Usage:
- *   node --experimental-strip-types scripts/candidates.ts [--limit N] [--all]
+ *   node --experimental-strip-types scripts/candidates.ts [--limit N] [--all] [--floor N]
  *
  *   --limit N   Score at most N postings this run, overriding profile.maxJudge.
+ *   --floor N   Override profile.screenFloor for this run only. The floor in
+ *               profile.yaml is set to control API SPEND on the paid /search
+ *               path; the subscription path spends no money, so it can afford
+ *               to look wider. A real posting was missed at floor 5 with four
+ *               hits — one short — so this exists to widen without making the
+ *               paid path more expensive.
  *   --all       Ignore the "already scored against this inventory" record —
  *               mirrors `/search all`. Does NOT touch the "already sent"
  *               history; this script only ever reads it indirectly via the
@@ -122,6 +128,7 @@ export interface CandidatesDeps {
 
 export interface CandidatesOptions {
   limit?: number;
+  floor?: number;
   all: boolean;
 }
 
@@ -159,7 +166,7 @@ export async function buildCandidates(
   const droppedForRole = roleDrops.length;
   const droppedRoleTitles = roleDrops.slice(0, 10).map((d) => d.job.title);
 
-  const screened = screen(kept, deps.inventory, deps.profile.screenFloor);
+  const screened = screen(kept, deps.inventory, opts.floor ?? deps.profile.screenFloor);
 
   const fingerprint = inventoryFingerprint(deps.inventory);
   const notYetScored = opts.all
@@ -195,6 +202,7 @@ export async function buildCandidates(
 
 function parseArgs(argv: string[]): CandidatesOptions {
   let limit: number | undefined;
+  let floor: number | undefined;
   let all = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -206,13 +214,21 @@ function parseArgs(argv: string[]): CandidatesOptions {
       }
       limit = n;
       i += 1;
+    } else if (arg === "--floor") {
+      const value = argv[i + 1];
+      const n = Number(value);
+      if (!Number.isInteger(n) || n < 0) {
+        throw new Error(`--floor requires a non-negative integer, got ${JSON.stringify(value)}`);
+      }
+      floor = n;
+      i += 1;
     } else if (arg === "--all") {
       all = true;
     } else {
-      throw new Error(`Unrecognised argument: ${arg}. Usage: candidates.ts [--limit N] [--all]`);
+      throw new Error(`Unrecognised argument: ${arg}. Usage: candidates.ts [--limit N] [--floor N] [--all]`);
     }
   }
-  return { limit, all };
+  return { limit, floor, all };
 }
 
 async function main(): Promise<void> {
