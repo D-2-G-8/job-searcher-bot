@@ -5,6 +5,8 @@ import { screen } from "./pipeline/screen.ts";
 import { scoreOne as defaultScoreOne } from "./pipeline/score.ts";
 import { aggregateGaps, type Gap } from "./pipeline/gaps.ts";
 import { inventoryFingerprint } from "./keywords/loadKeywords.ts";
+import { createUsageMeter } from "./usage/meter.ts";
+import { formatUsageShort } from "./telegram/format.ts";
 import type { MessagesClient } from "./pipeline/extract.ts";
 import type { Coverage, Job, RunSummary, ScoredJob } from "./pipeline/types.ts";
 import type { KeywordInventory } from "./keywords/types.ts";
@@ -39,6 +41,7 @@ export interface RunOutcome {
 export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOutcome> {
   const scoreFn = deps.scoreFn ?? defaultScoreOne;
   const sourceErrors: string[] = [];
+  const meter = createUsageMeter();
 
   opts.onStage("Fetching postings…");
   const all: Job[] = [];
@@ -93,13 +96,19 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
   async function worker(): Promise<void> {
     while (next < candidates.length) {
       const candidate = candidates[next++]!;
-      const coverage = await scoreFn(deps.client, candidate.job, deps.inventory, (message) =>
-        modelErrors.add(message),
+      const coverage = await scoreFn(
+        deps.client,
+        candidate.job,
+        deps.inventory,
+        (message) => modelErrors.add(message),
+        meter,
       );
       if (coverage === null) unscored += 1;
       else scored.push({ job: candidate.job, coverage });
       done += 1;
-      opts.onStage(`Scoring postings… ${done}/${candidates.length}`);
+      opts.onStage(
+        `Scoring postings… ${done}/${candidates.length} · ${formatUsageShort(meter.totals())}`,
+      );
     }
   }
 
@@ -135,6 +144,7 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
       below: belowCount,
       sourceErrors,
       modelErrors: [...modelErrors],
+      usage: meter.totals(),
     },
   };
 }

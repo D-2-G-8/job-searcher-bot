@@ -1,11 +1,31 @@
 import { z } from "zod";
 import type { Job } from "./types.ts";
+import type { UsageMeter } from "../usage/meter.ts";
 
 export const EXTRACT_MODEL = "claude-opus-5";
 
+/**
+ * Bounded on both sides. The floor: thinking is on by default for this model
+ * and shares this budget with the output, so a low ceiling (an earlier 8192)
+ * can be exhausted by a long posting before the JSON is emitted, producing a
+ * truncated response indistinguishable from any other failure.
+ *
+ * The ceiling: the SDK refuses a NON-STREAMING request outright once
+ * `max_tokens` implies a timeout over 10 minutes — see
+ * `_calculateNonstreamingTimeout` in `@anthropic-ai/sdk`'s `client.js`, which
+ * throws above `600 * 128000 / 3600` ≈ 21,333 tokens. A prior value of 32000
+ * crossed that line and made every `extract` call throw before reaching the
+ * API. 20000 sits under the ceiling with margin and is still well above 8192.
+ * Raising this further requires switching `messages.parse()` to a streaming
+ * call with manual schema validation, not just a bigger number here.
+ */
+export const MAX_TOKENS = 20000;
+
 export interface MessagesClient {
   messages: {
-    parse(params: unknown): Promise<{ parsed_output: unknown; stop_reason: string | null }>;
+    parse(
+      params: unknown,
+    ): Promise<{ parsed_output: unknown; stop_reason: string | null; usage?: unknown }>;
   };
 }
 
@@ -43,6 +63,7 @@ export async function extractRequirements(
   client: MessagesClient,
   job: Job,
   reportError?: (message: string) => void,
+  meter?: UsageMeter,
 ): Promise<string[] | null> {
   let parsed: unknown;
   let stopReason: string | null;
@@ -50,13 +71,8 @@ export async function extractRequirements(
   try {
     const response = await client.messages.parse({
       model: EXTRACT_MODEL,
-      // A ceiling, not a spend: thinking is on by default for this model and
-      // shares this budget with the output. 8192 could be exhausted by a long
-      // posting before the JSON is emitted, producing a truncated response
-      // that used to fall through to `null` indistinguishably from any other
-      // failure. 32000 gives real headroom; stop_reason is still checked below
-      // so a truncation that happens anyway is reported, not swallowed.
-      max_tokens: 32000,
+      // See MAX_TOKENS above for why this is 20000 and not 8192 or 32000.
+      max_tokens: MAX_TOKENS,
       output_config: { effort: "high", format: FORMAT },
       messages: [
         {
@@ -67,6 +83,10 @@ export async function extractRequirements(
     });
     parsed = response.parsed_output;
     stopReason = response.stop_reason;
+    // Recorded here, before stop_reason/schema are even checked below: a
+    // refused or truncated response was still billed, and the meter must
+    // count it whether or not the parsed output ends up rejected.
+    meter?.record(EXTRACT_MODEL, response.usage);
   } catch (error) {
     // A bare catch used to collapse a 401, a 429, a 404 on a wrong model id and
     // a network failure into the same anonymous unscored count. Naming the

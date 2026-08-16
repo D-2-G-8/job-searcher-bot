@@ -1,6 +1,7 @@
 import type { Gap } from "../pipeline/gaps.ts";
 import type { Suggestion } from "../pipeline/suggest.ts";
 import type { LocationTag, RunSummary, ScoredJob } from "../pipeline/types.ts";
+import type { UsageTotals } from "../usage/meter.ts";
 
 export function formatLocationTags(tags: LocationTag[]): string {
   if (tags.includes("remote")) return "🏠 remote";
@@ -41,6 +42,51 @@ export function formatCard(scored: ScoredJob): string {
   return lines.join("\n");
 }
 
+function trimTrailingZero(s: string): string {
+  return s.replace(/\.0$/, "");
+}
+
+/** "142000" -> "142k", "8400" -> "8.4k", "1200000" -> "1.2M". */
+function abbreviateTokens(n: number): string {
+  if (n >= 1_000_000) {
+    const millions = n / 1_000_000;
+    return `${trimTrailingZero(millions.toFixed(millions < 10 ? 1 : 0))}M`;
+  }
+  if (n >= 1_000) {
+    const thousands = n / 1000;
+    return `${trimTrailingZero(thousands.toFixed(thousands < 10 ? 1 : 0))}k`;
+  }
+  return String(Math.round(n));
+}
+
+function formatTokensAndCost(usage: UsageTotals): string {
+  return `${abbreviateTokens(usage.inputTokens)} in / ${abbreviateTokens(usage.outputTokens)} out · ~$${usage.costUsd.toFixed(2)}`;
+}
+
+/**
+ * Per-posting progress line (spec Task 21). Tokens and running cost only —
+ * the call count and "unmeasured" caveat belong to the end-of-run summary,
+ * where there is room to spell them out; this one has to stay short enough to
+ * fit next to a stage label that is itself changing every posting.
+ */
+export function formatUsageShort(usage: UsageTotals): string {
+  return formatTokensAndCost(usage);
+}
+
+/**
+ * The cost is an ESTIMATE from a local price table, never a bill — every
+ * place this number appears must say so. A call whose usage could not be
+ * read is counted in `callsWithoutUsage` and, when non-zero, is surfaced
+ * here rather than silently folded into a total that then under-reports.
+ */
+export function formatUsageLine(usage: UsageTotals): string {
+  const note =
+    usage.callsWithoutUsage > 0
+      ? `(estimate, ${usage.callsWithoutUsage} calls unmeasured)`
+      : "(estimate)";
+  return `💸 ${usage.calls} model calls · ${formatTokensAndCost(usage)} ${note}`;
+}
+
 export function formatSummary(
   summary: RunSummary,
   sentCount: number,
@@ -72,6 +118,7 @@ export function formatSummary(
   if (summary.modelErrors.length > 0) {
     lines.push(`Model failures: ${summary.modelErrors.join("; ")}`);
   }
+  lines.push(formatUsageLine(summary.usage));
   return lines.join("\n");
 }
 

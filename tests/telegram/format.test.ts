@@ -1,7 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { formatCard, formatLocationTags, formatSuggestions, formatSummary } from "../../src/telegram/format.ts";
+import {
+  formatCard,
+  formatLocationTags,
+  formatSuggestions,
+  formatSummary,
+  formatUsageLine,
+  formatUsageShort,
+} from "../../src/telegram/format.ts";
 import type { ScoredJob } from "../../src/pipeline/types.ts";
 import type { Suggestion } from "../../src/pipeline/suggest.ts";
+import type { UsageTotals } from "../../src/usage/meter.ts";
+
+const zeroUsage: UsageTotals = {
+  calls: 0,
+  callsWithoutUsage: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  costUsd: 0,
+};
 
 const scored: ScoredJob = {
   job: {
@@ -118,6 +136,7 @@ describe("formatSummary", () => {
     below: 18,
     sourceErrors: [],
     modelErrors: [],
+    usage: zeroUsage,
   };
 
   it("accounts for every stage so a small result set is explainable", () => {
@@ -162,6 +181,36 @@ describe("formatSummary", () => {
 
   it("reports failed card deliveries so the owner knows they were not marked as sent", () => {
     expect(formatSummary(summary, 8, 2)).toContain("Could not deliver 2 card");
+  });
+
+  it("reports token spend and estimated cost, labelled as an estimate, and never as a bill", () => {
+    const usage: UsageTotals = {
+      calls: 32,
+      callsWithoutUsage: 0,
+      inputTokens: 1_200_000,
+      outputTokens: 46_000,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 7.15,
+    };
+    const text = formatSummary({ ...summary, usage }, 10);
+    expect(text).toContain("💸 32 model calls · 1.2M in / 46k out · ~$7.15 (estimate)");
+  });
+
+  it("surfaces callsWithoutUsage in the summary line when some calls could not be measured", () => {
+    const usage: UsageTotals = {
+      calls: 32,
+      callsWithoutUsage: 3,
+      inputTokens: 1_200_000,
+      outputTokens: 46_000,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 7.15,
+    };
+    const text = formatSummary({ ...summary, usage }, 10);
+    expect(text).toContain(
+      "💸 32 model calls · 1.2M in / 46k out · ~$7.15 (estimate, 3 calls unmeasured)",
+    );
   });
 
   it("says nothing about delivery failures when there were none", () => {
@@ -211,5 +260,60 @@ describe("formatSuggestions", () => {
 
   it("tells her nothing here has been written to her resume or the inventory (D-15)", () => {
     expect(formatSuggestions([covered])).toContain("config/keywords.yaml");
+  });
+});
+
+describe("formatUsageShort", () => {
+  it("abbreviates tokens (k / M) and shows the running estimated cost — no call count, no 'estimate' label", () => {
+    const usage: UsageTotals = {
+      calls: 5,
+      callsWithoutUsage: 0,
+      inputTokens: 142_000,
+      outputTokens: 8_400,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.92,
+    };
+    expect(formatUsageShort(usage)).toBe("142k in / 8.4k out · ~$0.92");
+  });
+
+  it("abbreviates into millions once input tokens cross 1M", () => {
+    const usage: UsageTotals = { ...zeroUsage, inputTokens: 1_200_000, outputTokens: 46_000, costUsd: 7.15 };
+    expect(formatUsageShort(usage)).toBe("1.2M in / 46k out · ~$7.15");
+  });
+
+  it("shows raw counts under 1000 without a suffix", () => {
+    const usage: UsageTotals = { ...zeroUsage, inputTokens: 500, outputTokens: 12, costUsd: 0 };
+    expect(formatUsageShort(usage)).toBe("500 in / 12 out · ~$0.00");
+  });
+});
+
+describe("formatUsageLine", () => {
+  it("pins the fully-measured form", () => {
+    const usage: UsageTotals = {
+      calls: 32,
+      callsWithoutUsage: 0,
+      inputTokens: 1_200_000,
+      outputTokens: 46_000,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 7.15,
+    };
+    expect(formatUsageLine(usage)).toBe("💸 32 model calls · 1.2M in / 46k out · ~$7.15 (estimate)");
+  });
+
+  it("pins the form with unmeasured calls called out", () => {
+    const usage: UsageTotals = {
+      calls: 32,
+      callsWithoutUsage: 3,
+      inputTokens: 1_200_000,
+      outputTokens: 46_000,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 7.15,
+    };
+    expect(formatUsageLine(usage)).toBe(
+      "💸 32 model calls · 1.2M in / 46k out · ~$7.15 (estimate, 3 calls unmeasured)",
+    );
   });
 });

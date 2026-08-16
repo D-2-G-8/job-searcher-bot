@@ -3,6 +3,7 @@ import { applyAdjudication, computeCoverage } from "./coverage.ts";
 import { extractRequirements, type MessagesClient } from "./extract.ts";
 import type { KeywordInventory } from "../keywords/types.ts";
 import type { Coverage, Job } from "./types.ts";
+import type { UsageMeter } from "../usage/meter.ts";
 
 /**
  * The per-posting chain: extract what the posting requires, cover it against the
@@ -17,13 +18,14 @@ export async function scoreOne(
   job: Job,
   inventory: KeywordInventory,
   reportError?: (message: string) => void,
+  meter?: UsageMeter,
 ): Promise<Coverage | null> {
-  const required = await extractRequirements(client, job, reportError);
+  const required = await extractRequirements(client, job, reportError, meter);
   if (required === null) return null;
 
   const exact = computeCoverage(required, inventory);
   if (exact.missing.length === 0) return exact;
 
-  const credits = await adjudicateUnmatched(client, exact.missing, inventory, reportError);
+  const credits = await adjudicateUnmatched(client, exact.missing, inventory, reportError, meter);
   return applyAdjudication(exact, credits);
 }

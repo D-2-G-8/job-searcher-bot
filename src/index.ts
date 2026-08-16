@@ -28,11 +28,27 @@ const store = openSeenStore(here("../seen.sqlite").pathname);
 // reimplemented as a second retry stack elsewhere in this codebase.
 const client = new Anthropic({ apiKey: env.anthropicApiKey }) as unknown as MessagesClient;
 
+// A run currently produces one line at boot and nothing while it works — the
+// owner running `npm start` in a terminal cannot tell a live run from a hung
+// one. Every stage label reaches this hook (including the per-posting
+// "Scoring postings… N/M · ..." updates), but only the FIRST label of each
+// distinct kind is printed: the per-posting messages all share the same
+// shape once their numbers are stripped, so printing only on a shape change
+// gives one line per stage and never one line per posting.
+let lastStageShape: string | null = null;
+function logStageToTerminal(label: string): void {
+  const shape = label.replace(/[\d.]+/g, "#");
+  if (shape === lastStageShape) return;
+  lastStageShape = shape;
+  console.log(`[search] ${label}`);
+}
+
 const bot = createBot({
   token: env.telegramBotToken,
   allowedChatId: env.allowedChatId,
   runDeps: { sources, profile, inventory, store, client },
   store,
+  onStage: logStageToTerminal,
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

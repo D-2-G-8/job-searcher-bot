@@ -51,20 +51,35 @@ const scored2: ScoredJob = {
 const summary = {
   fetched: 1, filtered: 1, alreadySent: 0, screened: 1, droppedForBudget: 0,
   judged: 1, unscored: 0, below: 0, sourceErrors: [], modelErrors: [],
+  usage: {
+    calls: 0,
+    callsWithoutUsage: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0,
+  },
 };
 
 function harness(over: Record<string, unknown> = {}) {
   const sendCard = vi.fn(async (_text: string) => {});
   const markSent = vi.fn();
   const setGaps = vi.fn();
+  const recordUsage = vi.fn();
   return {
-    sendCard, markSent, setGaps,
+    sendCard, markSent, setGaps, recordUsage,
     deps: {
       run: vi.fn(async () => ({ sent: [scored], summary, gaps: [{ keyword: "Rust", postings: 3 }] })),
       sendCard,
-      progress: { start: vi.fn(async () => {}), update: vi.fn(async () => {}) },
+      progress: {
+        start: vi.fn(async () => {}),
+        update: vi.fn(async () => {}),
+        flush: vi.fn(async () => {}),
+      },
       markSent,
       setGaps,
+      recordUsage,
       ...over,
     },
   };
@@ -138,6 +153,31 @@ describe("handleSearch", () => {
     await handleSearch(deps as any, { includeSeen: false });
     expect(sendCard).toHaveBeenCalledTimes(1);
     expect(sendCard.mock.calls[0]![0]).toContain("Nothing cleared the bar");
+  });
+
+  it("flushes the progress message once the run is over, so a throttled final state is not left frozen", async () => {
+    const { deps } = harness();
+    await handleSearch(deps as any, { includeSeen: false });
+    expect((deps.progress as any).flush).toHaveBeenCalledTimes(1);
+  });
+
+  it("records the run's usage once, after the run returns", async () => {
+    const { deps, recordUsage } = harness();
+    await handleSearch(deps as any, { includeSeen: false });
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    expect(recordUsage).toHaveBeenCalledWith(summary.usage);
+  });
+
+  it("forwards each stage label to an external onStage hook, alongside the Telegram progress update", async () => {
+    const labels: string[] = [];
+    const run = vi.fn(async (opts: { onStage: (l: string) => void }) => {
+      opts.onStage("Fetching postings…");
+      opts.onStage("Scoring postings… 1/1 · 0 in / 0 out · ~$0.00");
+      return { sent: [scored], summary, gaps: [] };
+    });
+    const { deps } = harness({ run, onStage: (l: string) => labels.push(l) });
+    await handleSearch(deps as any, { includeSeen: false });
+    expect(labels).toEqual(["Fetching postings…", "Scoring postings… 1/1 · 0 in / 0 out · ~$0.00"]);
   });
 
   it("still marks delivered cards as sent even when the summary itself fails to send", async () => {
@@ -324,6 +364,23 @@ aliases: {}
     await send(bot, "/status");
     expect(replies(calls)[0]).toContain("sent: 1");
     expect(replies(calls)[0]).toContain("scored: 1");
+    store.close();
+  });
+
+  it("/status reports the lifetime usage figure, labelled as an estimate", async () => {
+    const { bot, calls, store } = harnessBot();
+    store.recordUsage({
+      calls: 10,
+      callsWithoutUsage: 0,
+      inputTokens: 100_000,
+      outputTokens: 5_000,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 1.25,
+    });
+    await send(bot, "/status");
+    const reply = replies(calls)[0]!;
+    expect(reply).toContain("💸 10 model calls · 100k in / 5k out · ~$1.25 (estimate)");
     store.close();
   });
 

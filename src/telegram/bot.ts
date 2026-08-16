@@ -5,7 +5,8 @@ import type { Gap } from "../pipeline/gaps.ts";
 import { suggestForGaps, type Suggestion } from "../pipeline/suggest.ts";
 import type { Job, ScoredJob } from "../pipeline/types.ts";
 import type { SeenStore } from "../store/seen.ts";
-import { formatCard, formatGaps, formatSuggestions, formatSummary } from "./format.ts";
+import type { UsageTotals } from "../usage/meter.ts";
+import { formatCard, formatGaps, formatSuggestions, formatSummary, formatUsageLine } from "./format.ts";
 import { createProgress, type Progress } from "./progress.ts";
 
 const GAPS_SHOWN = 20;
@@ -20,6 +21,12 @@ export interface SearchDeps {
   progress: Progress;
   markSent: (jobs: Job[]) => void;
   setGaps: (gaps: Gap[]) => void;
+  /** Records this run's usage once it is over — runSearch itself never does
+   * this (mirrors markSent: delivery/persistence is the bot's job). */
+  recordUsage: (usage: UsageTotals) => void;
+  /** Optional hook so a run is visible wherever it was launched from, not
+   * only in Telegram — index.ts wires this to a terminal logger. */
+  onStage?: (label: string) => void;
 }
 
 export async function handleSearch(
@@ -30,9 +37,18 @@ export async function handleSearch(
 
   const { sent, summary, gaps } = await deps.run({
     includeSeen: opts.includeSeen,
-    onStage: (label) => void deps.progress.update(`🔍 ${label}`),
+    onStage: (label) => {
+      deps.onStage?.(label);
+      void deps.progress.update(`🔍 ${label}`);
+    },
   });
 
+  // The run is over, so there is no further update() coming: force through
+  // whatever the last progress edit was throttled out of, so the message
+  // reaches a terminal state instead of freezing mid-run (see progress.ts).
+  await deps.progress.flush();
+
+  deps.recordUsage(summary.usage);
   deps.setGaps(gaps);
 
   // Per-card, not all-or-nothing: a single failed `ctx.reply` must not abort
@@ -101,6 +117,9 @@ export interface BotDeps {
   allowedChatId: number;
   runDeps: RunDeps;
   store: SeenStore;
+  /** Optional hook forwarded to every /search run so its stage labels are
+   * also visible somewhere other than Telegram (index.ts: the terminal). */
+  onStage?: (label: string) => void;
 }
 
 const HELP = [
@@ -130,7 +149,8 @@ export function createBot(deps: BotDeps): Bot {
   bot.command("status", (ctx) =>
     ctx.reply(
       `Postings recorded as sent: ${deps.store.count()} · ` +
-        `scored: ${deps.store.scoredCount()}`,
+        `scored: ${deps.store.scoredCount()}\n` +
+        `Lifetime spend: ${formatUsageLine(deps.store.lifetimeUsage())}`,
     ),
   );
   bot.command("reset", (ctx) => {
@@ -190,6 +210,8 @@ export function createBot(deps: BotDeps): Bot {
           setGaps: (gaps) => {
             lastGaps = gaps;
           },
+          recordUsage: (usage) => deps.store.recordUsage(usage),
+          onStage: deps.onStage,
         },
         { includeSeen },
       );

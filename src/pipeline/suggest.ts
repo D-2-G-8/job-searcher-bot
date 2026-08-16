@@ -2,8 +2,13 @@ import { z } from "zod";
 import type { MessagesClient } from "./extract.ts";
 import type { Gap } from "./gaps.ts";
 import type { ExperienceBullet, Lang } from "../profile/types.ts";
+import type { UsageMeter } from "../usage/meter.ts";
 
 export const SUGGEST_MODEL = "claude-opus-5";
+
+/** See MAX_TOKENS in extract.ts for why this is 20000, not 8192 or 32000 —
+ * a non-streaming request throws above ~21,333 tokens. */
+export const MAX_TOKENS = 20000;
 
 export type Verdict = "covered" | "unclear" | "absent";
 
@@ -106,6 +111,7 @@ export async function suggestForGaps(
   gaps: Gap[],
   bullets: ExperienceBullet[],
   language: Lang,
+  meter?: UsageMeter,
 ): Promise<Suggestion[]> {
   if (gaps.length === 0) return [];
 
@@ -114,12 +120,17 @@ export async function suggestForGaps(
   try {
     const response = await client.messages.parse({
       model: SUGGEST_MODEL,
-      max_tokens: 32000,
+      // See extract.ts's MAX_TOKENS: a non-streaming request is refused
+      // outright above ~21,333 tokens, so this stays at 20000, not 32000.
+      max_tokens: MAX_TOKENS,
       output_config: { effort: "high", format: FORMAT },
       messages: [{ role: "user", content: buildPrompt(gaps, bullets, language) }],
     });
     parsed = response.parsed_output;
     stopReason = response.stop_reason;
+    // Recorded before stop_reason/schema are checked — a refused or
+    // malformed response was still billed.
+    meter?.record(SUGGEST_MODEL, response.usage);
   } catch {
     return [];
   }

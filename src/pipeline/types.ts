@@ -1,4 +1,5 @@
 import type { Lang } from "../profile/types.ts";
+import type { UsageTotals } from "../usage/meter.ts";
 
 export type LocationTag = "remote" | "usa" | "portugal" | "europe-onsite" | "other";
 
@@ -51,4 +52,6 @@ export interface RunSummary {
   sourceErrors: string[];
   /** Deduplicated model-call failure messages (extraction or adjudication), mirroring sourceErrors. */
   modelErrors: string[];
+  /** Tokens spent and estimated cost across every model call this run made. */
+  usage: UsageTotals;
 }

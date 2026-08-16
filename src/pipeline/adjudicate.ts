@@ -2,8 +2,13 @@ import { z } from "zod";
 import { canonical } from "../keywords/canonical.ts";
 import type { KeywordInventory } from "../keywords/types.ts";
 import type { MessagesClient } from "./extract.ts";
+import type { UsageMeter } from "../usage/meter.ts";
 
 export const ADJUDICATE_MODEL = "claude-opus-5";
+
+/** See MAX_TOKENS in extract.ts for why this is 20000, not 8192 or 32000 —
+ * a non-streaming request throws above ~21,333 tokens. */
+export const MAX_TOKENS = 20000;
 
 const schema = z.object({
   credits: z.array(z.object({ required: z.string(), creditedTo: z.string() })),
@@ -40,6 +45,7 @@ export async function adjudicateUnmatched(
   unmatched: string[],
   inventory: KeywordInventory,
   reportError?: (message: string) => void,
+  meter?: UsageMeter,
 ): Promise<Map<string, string>> {
   const credits = new Map<string, string>();
   if (unmatched.length === 0) return credits;
@@ -73,15 +79,19 @@ export async function adjudicateUnmatched(
   try {
     const response = await client.messages.parse({
       model: ADJUDICATE_MODEL,
-      // See extract.ts for why this is 32000, not the previous 8192: thinking
-      // shares this budget by default and a large UNMATCHED batch can exhaust
-      // it before the JSON is emitted. A ceiling, not a spend.
-      max_tokens: 32000,
+      // See extract.ts's MAX_TOKENS for why this is 20000: thinking shares
+      // this budget by default and a large UNMATCHED batch can exhaust a low
+      // ceiling before the JSON is emitted, but a non-streaming request is
+      // refused outright above ~21,333 tokens — 32000 crossed that line.
+      max_tokens: MAX_TOKENS,
       output_config: { effort: "high", format: FORMAT },
       messages: [{ role: "user", content: prompt }],
     });
     parsed = response.parsed_output;
     stopReason = response.stop_reason;
+    // Recorded before stop_reason/schema are checked — a refused or
+    // malformed response was still billed.
+    meter?.record(ADJUDICATE_MODEL, response.usage);
   } catch (error) {
     // Named, not swallowed — see extract.ts's catch block for why this matters.
     reportError?.(`adjudicate: ${(error as Error).message}`);

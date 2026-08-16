@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Job } from "../pipeline/types.ts";
+import type { UsageTotals } from "../usage/meter.ts";
 
 export interface SeenStore {
   filterNew(jobs: Job[]): Job[];
@@ -9,6 +10,12 @@ export interface SeenStore {
   filterUnscored(jobs: Job[], fingerprint: string): Job[];
   markScored(jobs: Job[], fingerprint: string): void;
   scoredCount(): number;
+  /** One row per run. Called by the bot after a run returns — never by runSearch itself. */
+  recordUsage(t: UsageTotals): void;
+  /** Sum of every recorded run's usage. `callsWithoutUsage` is always 0 here:
+   * the lifetime table does not carry that per-run diagnostic across runs,
+   * only the token/cost figures it was designed to total. */
+  lifetimeUsage(): UsageTotals;
   reset(): void;
   close(): void;
 }
@@ -30,6 +37,17 @@ export function openSeenStore(path: string): SeenStore {
       scored_at   TEXT NOT NULL,
       PRIMARY KEY (job_id, updated_at, fingerprint)
     );
+
+    CREATE TABLE IF NOT EXISTS usage (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      recorded_at  TEXT NOT NULL,
+      calls        INTEGER NOT NULL,
+      input_tokens INTEGER NOT NULL,
+      output_tokens INTEGER NOT NULL,
+      cache_read_tokens INTEGER NOT NULL,
+      cache_write_tokens INTEGER NOT NULL,
+      cost_usd     REAL NOT NULL
+    );
   `);
 
   const has = db.prepare("SELECT 1 FROM seen WHERE job_id = ? AND updated_at = ?");
@@ -47,6 +65,21 @@ export function openSeenStore(path: string): SeenStore {
   );
   const countScored = db.prepare("SELECT COUNT(*) AS n FROM scored");
   const clearScored = db.prepare("DELETE FROM scored");
+
+  const insertUsage = db.prepare(
+    "INSERT INTO usage (recorded_at, calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  const sumUsage = db.prepare(`
+    SELECT
+      COALESCE(SUM(calls), 0) AS calls,
+      COALESCE(SUM(input_tokens), 0) AS input_tokens,
+      COALESCE(SUM(output_tokens), 0) AS output_tokens,
+      COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+      COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+      COALESCE(SUM(cost_usd), 0) AS cost_usd
+    FROM usage
+  `);
 
   return {
     filterNew(jobs) {
@@ -69,7 +102,41 @@ export function openSeenStore(path: string): SeenStore {
     scoredCount() {
       return Number((countScored.get() as { n: number }).n);
     },
+    recordUsage(t) {
+      insertUsage.run(
+        new Date().toISOString(),
+        t.calls,
+        t.inputTokens,
+        t.outputTokens,
+        t.cacheReadTokens,
+        t.cacheWriteTokens,
+        t.costUsd,
+      );
+    },
+    lifetimeUsage() {
+      const row = sumUsage.get() as {
+        calls: number;
+        input_tokens: number;
+        output_tokens: number;
+        cache_read_tokens: number;
+        cache_write_tokens: number;
+        cost_usd: number;
+      };
+      return {
+        calls: Number(row.calls),
+        // Not persisted per-run — see the interface doc on lifetimeUsage.
+        callsWithoutUsage: 0,
+        inputTokens: Number(row.input_tokens),
+        outputTokens: Number(row.output_tokens),
+        cacheReadTokens: Number(row.cache_read_tokens),
+        cacheWriteTokens: Number(row.cache_write_tokens),
+        costUsd: Number(row.cost_usd),
+      };
+    },
     reset() {
+      // /reset means "forget what you have sent so these postings come round
+      // again" — it does not mean "erase the spend record". The usage table
+      // is deliberately left untouched.
       clearSeen.run();
       clearScored.run();
     },

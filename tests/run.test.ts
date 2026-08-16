@@ -241,4 +241,62 @@ aliases: {}
     expect(sent.map((s) => s.job.id)).toEqual(["s:1", "s:2"]);
     expect(summary.alreadyScored).toBe(0);
   });
+
+  it("accumulates usage recorded by scoreFn (via the meter it is passed) into the summary's usage totals", async () => {
+    const scoreFn = async (
+      _c: unknown,
+      _j: unknown,
+      _i: unknown,
+      _r: unknown,
+      meter: { record: (model: string, usage: unknown) => void } | undefined,
+    ) => {
+      meter?.record("claude-opus-5", { input_tokens: 1000, output_tokens: 100 });
+      return coverage(96);
+    };
+    const d = deps({ scoreFn }) as any;
+    const { summary } = await runSearch(d, opts);
+
+    // Two candidates, one scoreFn call each.
+    expect(summary.usage.calls).toBe(2);
+    expect(summary.usage.callsWithoutUsage).toBe(0);
+    expect(summary.usage.inputTokens).toBe(2000);
+    expect(summary.usage.outputTokens).toBe(200);
+    expect(summary.usage.costUsd).toBeCloseTo((2000 * 5 + 200 * 25) / 1_000_000, 6);
+  });
+
+  it("starts every run's usage totals at zero when scoreFn records nothing (e.g. the default no-arg stub)", async () => {
+    const { summary } = await runSearch(deps() as any, opts);
+    expect(summary.usage).toEqual({
+      calls: 0,
+      callsWithoutUsage: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0,
+    });
+  });
+
+  it("puts the running usage total in the per-posting progress label, not just the final summary", async () => {
+    const scoreFn = async (
+      _c: unknown,
+      _j: unknown,
+      _i: unknown,
+      _r: unknown,
+      meter: { record: (model: string, usage: unknown) => void } | undefined,
+    ) => {
+      meter?.record("claude-opus-5", { input_tokens: 500, output_tokens: 0 });
+      return coverage(96);
+    };
+    const labels: string[] = [];
+    await runSearch(deps({ scoreFn }) as any, { includeSeen: false, onStage: (l) => labels.push(l) });
+
+    const progressLabels = labels.filter((l) => l.startsWith("Scoring postings…"));
+    expect(progressLabels).toHaveLength(2);
+    // By the time the second (last) posting is marked done, both scoreFn
+    // calls have resolved, so the running total must include both postings'
+    // usage — 1000 input tokens across the two 500-token calls.
+    expect(progressLabels.at(-1)).toContain("1k in");
+    expect(progressLabels.at(-1)).toMatch(/~\$\d+\.\d{2}/);
+  });
 });

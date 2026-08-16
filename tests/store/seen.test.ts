@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { openSeenStore } from "../../src/store/seen.ts";
 import type { Job } from "../../src/pipeline/types.ts";
+import type { UsageTotals } from "../../src/usage/meter.ts";
+
+function usage(over: Partial<UsageTotals> = {}): UsageTotals {
+  return {
+    calls: 2,
+    callsWithoutUsage: 0,
+    inputTokens: 1000,
+    outputTokens: 100,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0.0075,
+    ...over,
+  };
+}
 
 function job(id: string, updatedAt = "2026-08-01T00:00:00Z"): Job {
   return {
@@ -119,6 +133,67 @@ describe("scored records", () => {
     store.markScored([job("a")], FP);
     store.markScored([job("a")], FP);
     expect(store.scoredCount()).toBe(1);
+    store.close();
+  });
+});
+
+describe("usage", () => {
+  it("starts at zero before any run is recorded", () => {
+    const store = openSeenStore(":memory:");
+    expect(store.lifetimeUsage()).toEqual({
+      calls: 0,
+      callsWithoutUsage: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0,
+    });
+    store.close();
+  });
+
+  it("sums recorded runs into the lifetime total", () => {
+    const store = openSeenStore(":memory:");
+    store.recordUsage(usage({ calls: 2, inputTokens: 1000, outputTokens: 100, costUsd: 0.0075 }));
+    store.recordUsage(usage({ calls: 3, inputTokens: 500, outputTokens: 50, costUsd: 0.005 }));
+    const lifetime = store.lifetimeUsage();
+    expect(lifetime.calls).toBe(5);
+    expect(lifetime.inputTokens).toBe(1500);
+    expect(lifetime.outputTokens).toBe(150);
+    expect(lifetime.costUsd).toBeCloseTo(0.0125, 10);
+    store.close();
+  });
+
+  it("does not track callsWithoutUsage across runs — lifetimeUsage always reports 0 for it", () => {
+    const store = openSeenStore(":memory:");
+    store.recordUsage(usage({ callsWithoutUsage: 7 }));
+    expect(store.lifetimeUsage().callsWithoutUsage).toBe(0);
+    store.close();
+  });
+
+  it("leaves lifetime usage intact after reset() — spend history is not part of what /reset forgets", () => {
+    const store = openSeenStore(":memory:");
+    store.markSent([job("a")]);
+    store.markScored([job("b")], "fp");
+    store.recordUsage(usage({ calls: 4, inputTokens: 2000, outputTokens: 200, costUsd: 0.015 }));
+
+    store.reset();
+
+    expect(store.count()).toBe(0);
+    expect(store.scoredCount()).toBe(0);
+    const lifetime = store.lifetimeUsage();
+    expect(lifetime.calls).toBe(4);
+    expect(lifetime.inputTokens).toBe(2000);
+    expect(lifetime.costUsd).toBeCloseTo(0.015, 10);
+    store.close();
+  });
+
+  it("keeps a separate row per recordUsage call rather than overwriting", () => {
+    const store = openSeenStore(":memory:");
+    store.recordUsage(usage({ calls: 1 }));
+    store.recordUsage(usage({ calls: 1 }));
+    store.recordUsage(usage({ calls: 1 }));
+    expect(store.lifetimeUsage().calls).toBe(3);
     store.close();
   });
 });
