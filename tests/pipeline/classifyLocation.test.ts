@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { classifyLocation } from "../../src/pipeline/classifyLocation.ts";
 
@@ -24,4 +25,16 @@ describe("classifyLocation", () => {
   it("never returns an empty tag list", () => {
     expect(classifyLocation("")).toEqual(["other"]);
   });
+});
+
+const cases = JSON.parse(
+  readFileSync(new URL("../fixtures/location-strings.json", import.meta.url), "utf8"),
+) as { location: string; expect: string[] }[];
+
+describe("classifyLocation over real strings from all twenty boards", () => {
+  for (const c of cases) {
+    it(`classifies ${JSON.stringify(c.location)}`, () => {
+      expect(classifyLocation(c.location).sort()).toEqual([...c.expect].sort());
+    });
+  }
 });

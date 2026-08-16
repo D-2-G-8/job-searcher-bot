@@ -1,0 +1,320 @@
+[
+  {
+    "location": "Chicago | Hybrid",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Dallas",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Dallas | Hybrid",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Dallas, TX",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Mercor HQ, 181 Fremont Street",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Mountain View",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Mountain View | Hybrid",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Palo Alto",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Palo Alto | Hybrid",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Honolulu, HI",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Hampton Roads, VA",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "United Kingdom",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "England, United Kingdom",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Belgium",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Belgium | United Kingdom",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Denmark",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Sweden | Stockholm",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Stockholm | Hybrid",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Stockholm, Sweden | Hybrid",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Italy | Milan",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Italy",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Belgrade",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Luxembourg",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Marseille | Hybrid",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Budapest, Hungary",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Stockholm | Milan",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Denmark | Iceland | Finland | Norway | Sweden",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Sweden | Denmark | Iceland | Finland | Norway",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Southern Europe",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Singapore",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Singapore | Hybrid",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Tokyo, Japan",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Tokyo",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Toronto | Hybrid",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Toronto",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Sydney, Australia",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Sydney | Hybrid",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Seoul",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Seoul, South Korea",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Bengaluru | Hybrid",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Bangalore, India",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "São Paulo | Hybrid",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Dubai, UAE",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Dubai",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Mexico City, MX",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "Mexico City | Hybrid",
+    "expect": [
+      "other"
+    ]
+  },
+  {
+    "location": "San Francisco",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "New York",
+    "expect": [
+      "usa"
+    ]
+  },
+  {
+    "location": "Remote",
+    "expect": [
+      "remote"
+    ]
+  },
+  {
+    "location": "Lisbon, Portugal",
+    "expect": [
+      "portugal"
+    ]
+  },
+  {
+    "location": "London",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Berlin",
+    "expect": [
+      "europe-onsite"
+    ]
+  },
+  {
+    "location": "Europe/LATAM | Remote",
+    "expect": [
+      "remote"
+    ]
+  }
+]
