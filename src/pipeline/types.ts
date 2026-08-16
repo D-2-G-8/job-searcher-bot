@@ -39,6 +39,12 @@ export interface ScoredJob {
 export interface RunSummary {
   fetched: number;
   filtered: number;
+  /** How many of `fetched` the role filter dropped for naming a different
+   * profession (spec D-17, D-20). Counted, never silent. */
+  droppedForRole: number;
+  /** Up to ten titles the role filter most recently dropped, so `/status` can
+   * make an over-broad pattern discoverable by reading (spec D-20). */
+  droppedRoleTitles: string[];
   alreadySent: number;
   /** How many postings passed the vocabulary screen (D-10), before the budget cap. */
   screened: number;

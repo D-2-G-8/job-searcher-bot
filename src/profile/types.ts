@@ -13,6 +13,13 @@ export interface Profile {
   target: string;
   stopWords: string[];
   excludedDepartments: string[];
+  /** Titles naming a different profession (spec D-17). Matched against the
+   * job TITLE only, case-insensitively, on word boundaries. Keep-by-default:
+   * a title survives unless it hits one of these patterns explicitly. */
+  excludedRoles: string[];
+  /** How many inventory keywords a posting must hit before it is worth
+   * scoring (spec Amendment 5). The owner's cost-tuning knob. */
+  screenFloor: number;
   thresholds: { apply: number; close: number };
   topN: number;
   maxJudge: number;

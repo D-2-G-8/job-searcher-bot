@@ -14,7 +14,6 @@ import type { Profile } from "./profile/types.ts";
 import type { JobSource } from "./sources/types.ts";
 import type { SeenStore } from "./store/seen.ts";
 
-const DEFAULT_SCREEN_FLOOR = 3;
 const SCORE_CONCURRENCY = 4;
 
 export interface RunDeps {
@@ -55,13 +54,16 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
   }
 
   opts.onStage(`Filtering ${all.length} postings…`);
-  const { kept } = hardFilter(all, deps.profile);
+  const { kept, dropped } = hardFilter(all, deps.profile);
+  const roleDrops = dropped.filter((d) => d.reason.startsWith("role: "));
+  const droppedForRole = roleDrops.length;
+  const droppedRoleTitles = roleDrops.slice(0, 10).map((d) => d.job.title);
 
   const fresh = opts.includeSeen ? kept : deps.store.filterNew(kept);
   const alreadySent = kept.length - fresh.length;
 
   opts.onStage(`Screening ${fresh.length} postings…`);
-  const screened = screen(fresh, deps.inventory, deps.screenFloor ?? DEFAULT_SCREEN_FLOOR);
+  const screened = screen(fresh, deps.inventory, deps.screenFloor ?? deps.profile.screenFloor);
 
   // A posting already scored against the current keyword inventory would just
   // re-derive the same answer for the same model spend — drop it before the
@@ -135,6 +137,8 @@ export async function runSearch(deps: RunDeps, opts: RunOptions): Promise<RunOut
     summary: {
       fetched: all.length,
       filtered: kept.length,
+      droppedForRole,
+      droppedRoleTitles,
       alreadySent,
       screened: screened.length,
       alreadyScored,

@@ -8,6 +8,8 @@ const configSchema = z
     target: z.string().min(1),
     stopWords: z.array(z.string()).default([]),
     excludedDepartments: z.array(z.string()).default([]),
+    excludedRoles: z.array(z.string()).default([]),
+    screenFloor: z.number().int().min(0).default(3),
     thresholds: z.object({
       apply: z.number().int().min(0).max(100),
       close: z.number().int().min(0).max(100),

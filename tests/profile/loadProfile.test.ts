@@ -23,6 +23,31 @@ describe("loadProfile", () => {
     expect(loadProfile(aboutMe, yaml).stopWords).toEqual([]);
   });
 
+  it("reads the configured excludedRoles list (spec D-17)", () => {
+    const roles = loadProfile(aboutMe, yaml).excludedRoles;
+    expect(roles).toContain("account executive");
+    expect(roles).toContain("product manager");
+    // Deliberately absent per the profile.yaml comment — see the hardFilter
+    // canary test for why a bare "engineer" pattern would be wrong.
+    expect(roles).not.toContain("engineer");
+  });
+
+  it("defaults excludedRoles to an empty array when absent", () => {
+    const withoutRoles = yaml.replace(/excludedRoles:\n(?:\s+-.*\n)+/, "");
+    expect(loadProfile(aboutMe, withoutRoles).excludedRoles).toEqual([]);
+  });
+
+  it("reads the configured screenFloor and defaults it to 3 when absent", () => {
+    expect(loadProfile(aboutMe, yaml).screenFloor).toBe(3);
+    const withoutFloor = yaml.replace(/screenFloor:\s*\d+\n/, "");
+    expect(loadProfile(aboutMe, withoutFloor).screenFloor).toBe(3);
+  });
+
+  it("rejects a negative screenFloor", () => {
+    const negative = yaml.replace("screenFloor: 3", "screenFloor: -1");
+    expect(() => loadProfile(aboutMe, negative)).toThrow(/screenFloor/i);
+  });
+
   it("rejects a close threshold above the apply threshold", () => {
     const bad = yaml.replace("close: 80", "close: 99");
     expect(() => loadProfile(aboutMe, bad)).toThrow(/threshold/i);

@@ -49,7 +49,7 @@ const scored2: ScoredJob = {
 };
 
 const summary = {
-  fetched: 1, filtered: 1, alreadySent: 0, screened: 1, droppedForBudget: 0,
+  fetched: 1, filtered: 1, droppedForRole: 0, droppedRoleTitles: [], alreadySent: 0, screened: 1, droppedForBudget: 0,
   judged: 1, unscored: 0, below: 0, sourceErrors: [], modelErrors: [],
   usage: {
     calls: 0,
@@ -67,8 +67,9 @@ function harness(over: Record<string, unknown> = {}) {
   const markSent = vi.fn();
   const setGaps = vi.fn();
   const recordUsage = vi.fn();
+  const setDroppedRoleTitles = vi.fn();
   return {
-    sendCard, markSent, setGaps, recordUsage,
+    sendCard, markSent, setGaps, recordUsage, setDroppedRoleTitles,
     deps: {
       run: vi.fn(async () => ({ sent: [scored], summary, gaps: [{ keyword: "Rust", postings: 3 }] })),
       sendCard,
@@ -80,6 +81,7 @@ function harness(over: Record<string, unknown> = {}) {
       markSent,
       setGaps,
       recordUsage,
+      setDroppedRoleTitles,
       ...over,
     },
   };
@@ -137,6 +139,18 @@ describe("handleSearch", () => {
     const { deps, setGaps } = harness();
     await handleSearch(deps as any, { includeSeen: false });
     expect(setGaps).toHaveBeenCalledWith([{ keyword: "Rust", postings: 3 }]);
+  });
+
+  it("stores the run's dropped role titles so /status can list them (D-20)", async () => {
+    const { deps, setDroppedRoleTitles } = harness({
+      run: vi.fn(async () => ({
+        sent: [scored],
+        summary: { ...summary, droppedForRole: 2, droppedRoleTitles: ["Account Executive", "Product Manager"] },
+        gaps: [],
+      })),
+    });
+    await handleSearch(deps as any, { includeSeen: false });
+    expect(setDroppedRoleTitles).toHaveBeenCalledWith(["Account Executive", "Product Manager"]);
   });
 
   it("skips the seen store when running /search all", async () => {
@@ -272,6 +286,8 @@ aliases: {}
       target: "t",
       stopWords: [],
       excludedDepartments: [],
+      excludedRoles: [],
+      screenFloor: 3,
       thresholds: { apply: 95, close: 80 },
       topN: 10,
       maxJudge: 30,
@@ -279,10 +295,10 @@ aliases: {}
     } as any;
   }
 
-  function rawJob(id: string) {
+  function rawJob(id: string, title = `Role ${id}`) {
     return {
       id,
-      title: `Role ${id}`,
+      title,
       location: "Remote",
       url: `https://example.com/${id}`,
       contentHtml: "<p>Kafka</p>",
@@ -291,7 +307,10 @@ aliases: {}
     };
   }
 
-  function harnessBot(profileOverride?: ReturnType<typeof fakeProfile>) {
+  function harnessBot(
+    profileOverride?: ReturnType<typeof fakeProfile>,
+    jobs: ReturnType<typeof rawJob>[] = [rawJob("1")],
+  ) {
     const parse = vi
       .fn()
       .mockResolvedValue({ parsed_output: { suggestions: [] }, stop_reason: "stop" });
@@ -301,7 +320,7 @@ aliases: {}
       allowedChatId: 5,
       store,
       runDeps: {
-        sources: [{ id: "s", company: "Acme", escapeDepth: 2, fetch: async () => [rawJob("1")] }],
+        sources: [{ id: "s", company: "Acme", escapeDepth: 2, fetch: async () => jobs }],
         profile: profileOverride ?? fakeProfile(),
         inventory,
         store,
@@ -381,6 +400,39 @@ aliases: {}
     await send(bot, "/status");
     const reply = replies(calls)[0]!;
     expect(reply).toContain("💸 10 model calls · 100k in / 5k out · ~$1.25 (estimate)");
+    store.close();
+  });
+
+  it("/status lists a title the role filter dropped, so an over-broad pattern is discoverable (D-20)", async () => {
+    const profile = fakeProfile();
+    profile.excludedRoles = ["account executive"];
+    const { bot, calls, store } = harnessBot(profile, [
+      rawJob("1", "Account Executive, Startups"),
+      rawJob("2", "Backend Engineer"),
+    ]);
+    await send(bot, "/search");
+    await send(bot, "/status");
+    const reply = replies(calls).at(-1)!;
+    expect(reply).toContain("Account Executive, Startups");
+    store.close();
+  });
+
+  it("/gaps records its own model-call spend to the store, the same way /search does (owner's spend must be visible)", async () => {
+    const { bot, store, parse } = harnessBot();
+    parse.mockResolvedValue({
+      parsed_output: { suggestions: [] },
+      stop_reason: "stop",
+      usage: { input_tokens: 500, output_tokens: 50 },
+    });
+    expect(store.lifetimeUsage().calls).toBe(0);
+    await send(bot, "/search");
+    // /search alone must not have recorded the /gaps model call.
+    expect(store.lifetimeUsage().calls).toBe(0);
+    await send(bot, "/gaps");
+    const usage = store.lifetimeUsage();
+    expect(usage.calls).toBe(1);
+    expect(usage.inputTokens).toBe(500);
+    expect(usage.outputTokens).toBe(50);
     store.close();
   });
 

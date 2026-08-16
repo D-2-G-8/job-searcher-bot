@@ -25,6 +25,8 @@ const base: Profile = {
   target: "Senior/Staff full-stack with AI",
   stopWords: [],
   excludedDepartments: ["Finance"],
+  excludedRoles: [],
+  screenFloor: 3,
   thresholds: { apply: 95, close: 80 },
   topN: 10,
   maxJudge: 30,
@@ -57,5 +59,92 @@ describe("hardFilter", () => {
       job({ id: "s:5", title: "Staff Engineer", text: "Strong proficiency in Python and Rust." }),
     ];
     expect(hardFilter(jobs, base).kept).toHaveLength(1);
+  });
+});
+
+describe("role filter (spec D-17, D-18)", () => {
+  const profile = (excludedRoles: string[]) =>
+    ({ excludedDepartments: [], stopWords: [], excludedRoles }) as unknown as Profile;
+
+  it("drops a title naming another profession", () => {
+    const { kept, dropped } = hardFilter([job({ title: "Strategic Account Executive" })], profile(["account executive"]));
+    expect(kept).toHaveLength(0);
+    expect(dropped[0]!.reason).toBe("role: account executive");
+  });
+
+  it("KEEPS Member of Technical Staff — the canary for a keep-list mistake", () => {
+    const { kept } = hardFilter([job({ title: "Member of Technical Staff" })], profile(["account executive", "product manager"]));
+    expect(kept).toHaveLength(1);
+  });
+
+  it("reads the title only, never the body (D-17)", () => {
+    const j = job({ title: "Senior Backend Engineer", text: "You will partner with our account executive team daily." });
+    expect(hardFilter([j], profile(["account executive"])).kept).toHaveLength(1);
+  });
+
+  it("matches on word boundaries, not substrings", () => {
+    // "manager" must not fire on "Engineering Manager Tools" style titles via
+    // a bare substring, and must not fire inside another word.
+    expect(hardFilter([job({ title: "Managerial Systems Engineer" })], profile(["manager"])).kept).toHaveLength(1);
+  });
+
+  it("is case-insensitive", () => {
+    expect(hardFilter([job({ title: "PRODUCT MANAGER" })], profile(["product manager"])).kept).toHaveLength(0);
+  });
+
+  it("keeps everything when the list is empty", () => {
+    expect(hardFilter([job({ title: "Account Executive" })], profile([])).kept).toHaveLength(1);
+  });
+
+  it("never consults skills or seniority (D-18)", () => {
+    const j = job({ title: "Software Engineer", text: "Rust and Kubernetes required." });
+    expect(hardFilter([j], profile(["account executive"])).kept).toHaveLength(1);
+  });
+});
+
+describe("engineering rescue (fix round 1 on Task 22): a deny-pattern hit is overridden when the title also names an engineering role", () => {
+  const profile = (excludedRoles: string[]) =>
+    ({ excludedDepartments: [], stopWords: [], excludedRoles }) as unknown as Profile;
+
+  it("rescues 'Senior Frontend Engineer, Marketing Website' from the marketing pattern", () => {
+    const j = job({ title: "Senior Frontend Engineer, Marketing Website" });
+    expect(hardFilter([j], profile(["marketing"])).kept).toHaveLength(1);
+  });
+
+  it("rescues 'Software Engineer - Customer Success' from the customer success pattern", () => {
+    const j = job({ title: "Software Engineer - Customer Success" });
+    expect(hardFilter([j], profile(["customer success"])).kept).toHaveLength(1);
+  });
+
+  it("rescues 'Design Engineer, Growth & Marketing' from the marketing pattern", () => {
+    const j = job({ title: "Design Engineer, Growth & Marketing" });
+    expect(hardFilter([j], profile(["marketing"])).kept).toHaveLength(1);
+  });
+
+  it("does NOT rescue 'Member of Technical Staff (Product Data Scientist, Search Quality)' — no engineering word in the title, so the rescue must not fire", () => {
+    const j = job({ title: "Member of Technical Staff (Product Data Scientist, Search Quality)" });
+    const { kept, dropped } = hardFilter([j], profile(["data scientist"]));
+    expect(kept).toHaveLength(0);
+    expect(dropped[0]!.reason).toBe("role: data scientist");
+  });
+
+  it("still drops a plain 'Product Manager' — no engineering word to rescue it", () => {
+    const j = job({ title: "Product Manager" });
+    expect(hardFilter([j], profile(["product manager"])).kept).toHaveLength(0);
+  });
+
+  it("boundary case: 'Engineering Manager, Platform' survives, but not because of the rescue — none of the owner's configured manager patterns (account/technical account/program/engagement/general/compliance manager) match it at all, so the deny check never fires. This is a genuine gap in the pattern list, not a rescue outcome, and the owner may want it either way.", () => {
+    const ownerManagerPatterns = [
+      "account manager",
+      "technical account manager",
+      "program manager",
+      "engagement manager",
+      "general manager",
+      "compliance manager",
+    ];
+    const j = job({ title: "Engineering Manager, Platform" });
+    const { kept, dropped } = hardFilter([j], profile(ownerManagerPatterns));
+    expect(kept).toHaveLength(1);
+    expect(dropped).toHaveLength(0);
   });
 });

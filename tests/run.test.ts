@@ -18,6 +18,8 @@ const profile = {
   target: "t",
   stopWords: [],
   excludedDepartments: ["Finance"],
+  excludedRoles: [],
+  screenFloor: 3,
   thresholds: { apply: 95, close: 80 },
   topN: 10,
   maxJudge: 30,
@@ -125,6 +127,50 @@ describe("runSearch", () => {
     }) as any;
     const { summary } = await runSearch(d, opts);
     expect(summary.filtered).toBe(0);
+    expect(scoreFn).not.toHaveBeenCalled();
+  });
+
+  it("counts and names postings the role filter dropped, before any model call (D-17, D-20)", async () => {
+    const scoreFn = vi.fn(async () => coverage(96));
+    const d = deps({
+      sources: [
+        sourceOf([raw("1", { title: "Account Executive, Startups" }), raw("2")]),
+      ],
+      profile: { ...profile, excludedRoles: ["account executive"] },
+      scoreFn,
+    }) as any;
+    const { summary } = await runSearch(d, opts);
+    expect(summary.filtered).toBe(1);
+    expect(summary.droppedForRole).toBe(1);
+    expect(summary.droppedRoleTitles).toEqual(["Account Executive, Startups"]);
+    expect(scoreFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("caps droppedRoleTitles at ten even when the role filter drops more", async () => {
+    const many = Array.from({ length: 15 }, (_, i) =>
+      raw(String(i), { title: `Account Executive ${i}` }),
+    );
+    const d = deps({
+      sources: [sourceOf(many)],
+      profile: { ...profile, excludedRoles: ["account executive"] },
+    }) as any;
+    const { summary } = await runSearch(d, opts);
+    expect(summary.droppedForRole).toBe(15);
+    expect(summary.droppedRoleTitles).toHaveLength(10);
+  });
+
+  it("falls back to the profile's screenFloor when no override is passed, and the hardcoded default is gone", async () => {
+    const scoreFn = vi.fn(async () => coverage(96));
+    // The default stub fixtures hit all 5 keywords per posting; a floor above
+    // 5 must therefore screen everything out even though screening at 1 (the
+    // deps override used everywhere else in this file) would pass them.
+    const d = deps({
+      screenFloor: undefined,
+      profile: { ...profile, screenFloor: 6 },
+      scoreFn,
+    }) as any;
+    const { summary } = await runSearch(d, opts);
+    expect(summary.screened).toBe(0);
     expect(scoreFn).not.toHaveBeenCalled();
   });
 

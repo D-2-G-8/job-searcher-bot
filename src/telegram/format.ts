@@ -99,8 +99,11 @@ export function formatSummary(
       : "") +
     ` · scored ${summary.judged} · below the bar: ${summary.below} · not scored: ${summary.unscored}`;
 
+  const roleDropNote =
+    summary.droppedForRole > 0 ? ` (${summary.droppedForRole} wrong profession)` : "";
+
   const lines = [
-    `Fetched ${summary.fetched} · after filters ${summary.filtered} · ` +
+    `Fetched ${summary.fetched} · after filters ${summary.filtered}${roleDropNote} · ` +
       `already sent: ${summary.alreadySent}`,
     screenedLine,
     `sent: ${sentCount}`,

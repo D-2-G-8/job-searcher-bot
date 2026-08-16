@@ -127,6 +127,8 @@ describe("formatSummary", () => {
   const summary = {
     fetched: 427,
     filtered: 249,
+    droppedForRole: 0,
+    droppedRoleTitles: [],
     alreadySent: 12,
     screened: 30,
     alreadyScored: 0,
@@ -171,6 +173,15 @@ describe("formatSummary", () => {
 
   it("says nothing about a budget drop when nothing was dropped", () => {
     expect(formatSummary(summary, 10)).not.toContain("dropped for budget");
+  });
+
+  it("reports how many postings the role filter dropped for wrong profession, never silently (D-20)", () => {
+    const text = formatSummary({ ...summary, filtered: 2597, droppedForRole: 601, fetched: 2818 }, 10);
+    expect(text).toContain("Fetched 2818 · after filters 2597 (601 wrong profession)");
+  });
+
+  it("says nothing about wrong profession when the role filter dropped nothing", () => {
+    expect(formatSummary(summary, 10)).not.toContain("wrong profession");
   });
 
   it("names a model failure instead of hiding it in the unscored count", () => {

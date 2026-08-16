@@ -14,6 +14,41 @@ excludedDepartments:
   - Legal
   - Recruiting
 
+# Titles naming a different profession (spec D-17). Matched against the job
+# TITLE only, case-insensitively, on word boundaries — never against the body.
+# Derived from the twenty-board corpus on 2026-08-16: these patterns account for
+# roughly 600 of the 1,435 postings that were reaching the scorer.
+#
+# Deliberately ABSENT: any seniority word. 574 of 846 engineering titles carry
+# no grade at all and the commonest is a bare "Software Engineer" (126), which
+# at Anthropic and OpenAI is the target level. Narrow by raising screenFloor
+# instead. Deliberately ABSENT: "engineer", "developer", "scientist" as bare
+# words — "Member of Technical Staff" must survive this list.
+excludedRoles:
+  - account executive
+  - account manager
+  - technical account manager
+  - product manager
+  - product management
+  - product owner
+  - product designer
+  - program manager
+  - engagement manager
+  - general manager
+  - customer success
+  - sales development
+  - marketer
+  - marketing
+  - compliance manager
+  - deployment strategist   # customer-facing, travel-heavy — the owner named this kind of work
+  - research scientist
+  - data scientist
+
+# How many inventory keywords a posting must hit before it is worth scoring.
+# This is the tuning knob for cost: raising it narrows the candidate list by the
+# owner's own metric rather than by job-title convention. Was hardcoded at 3.
+screenFloor: 3
+
 # Coverage bands, as percentages (spec D-2a).
 #   apply — you clear the ATS keyword filter for this posting
 #   close — worth editing the resume for; the missing list says what to add

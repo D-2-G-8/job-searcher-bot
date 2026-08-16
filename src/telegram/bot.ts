@@ -5,7 +5,7 @@ import type { Gap } from "../pipeline/gaps.ts";
 import { suggestForGaps, type Suggestion } from "../pipeline/suggest.ts";
 import type { Job, ScoredJob } from "../pipeline/types.ts";
 import type { SeenStore } from "../store/seen.ts";
-import type { UsageTotals } from "../usage/meter.ts";
+import { createUsageMeter, type UsageTotals } from "../usage/meter.ts";
 import { formatCard, formatGaps, formatSuggestions, formatSummary, formatUsageLine } from "./format.ts";
 import { createProgress, type Progress } from "./progress.ts";
 
@@ -27,6 +27,9 @@ export interface SearchDeps {
   /** Optional hook so a run is visible wherever it was launched from, not
    * only in Telegram — index.ts wires this to a terminal logger. */
   onStage?: (label: string) => void;
+  /** Optional hook so /status can list the role filter's most recently
+   * dropped titles (spec D-20) without handleSearch owning where they live. */
+  setDroppedRoleTitles?: (titles: string[]) => void;
 }
 
 export async function handleSearch(
@@ -50,6 +53,7 @@ export async function handleSearch(
 
   deps.recordUsage(summary.usage);
   deps.setGaps(gaps);
+  deps.setDroppedRoleTitles?.(summary.droppedRoleTitles);
 
   // Per-card, not all-or-nothing: a single failed `ctx.reply` must not abort
   // the run and cost every remaining card its match. Each card's failure is
@@ -136,6 +140,7 @@ export function createBot(deps: BotDeps): Bot {
   let running = false;
   let suggesting = false;
   let lastGaps: Gap[] | null = null;
+  let lastDroppedRoleTitles: string[] = [];
 
   bot.use(async (ctx, next) => {
     if (!isAllowed(ctx.chat?.id, deps.allowedChatId)) {
@@ -146,13 +151,19 @@ export function createBot(deps: BotDeps): Bot {
   });
 
   bot.command("help", (ctx) => ctx.reply(HELP));
-  bot.command("status", (ctx) =>
-    ctx.reply(
+  bot.command("status", (ctx) => {
+    const lines = [
       `Postings recorded as sent: ${deps.store.count()} · ` +
-        `scored: ${deps.store.scoredCount()}\n` +
-        `Lifetime spend: ${formatUsageLine(deps.store.lifetimeUsage())}`,
-    ),
-  );
+        `scored: ${deps.store.scoredCount()}`,
+      `Lifetime spend: ${formatUsageLine(deps.store.lifetimeUsage())}`,
+    ];
+    // Spec D-20: the role filter's drops are auditable by reading, not by
+    // noticing an absence — an over-broad pattern shows up here.
+    if (lastDroppedRoleTitles.length > 0) {
+      lines.push(`Recently dropped for wrong profession: ${lastDroppedRoleTitles.join(", ")}`);
+    }
+    return ctx.reply(lines.join("\n"));
+  });
   bot.command("reset", (ctx) => {
     deps.store.reset();
     return ctx.reply(
@@ -167,6 +178,10 @@ export function createBot(deps: BotDeps): Bot {
       return;
     }
     suggesting = true;
+    // /gaps costs real money (spec D-16's model call) and the owner asked to
+    // see what she is spending — the same discipline handleSearch already
+    // gets, via the same meter -> store.recordUsage path.
+    const meter = createUsageMeter();
     try {
       await handleGaps({
         gaps: lastGaps,
@@ -176,12 +191,14 @@ export function createBot(deps: BotDeps): Bot {
             gaps,
             deps.runDeps.profile.bullets,
             deps.runDeps.profile.language,
+            meter,
           ),
         sendCard: async (text) => {
           await ctx.reply(text, { link_preview_options: { is_disabled: true } });
         },
       });
     } finally {
+      deps.store.recordUsage(meter.totals());
       suggesting = false;
     }
   });
@@ -212,6 +229,9 @@ export function createBot(deps: BotDeps): Bot {
           },
           recordUsage: (usage) => deps.store.recordUsage(usage),
           onStage: deps.onStage,
+          setDroppedRoleTitles: (titles) => {
+            lastDroppedRoleTitles = titles;
+          },
         },
         { includeSeen },
       );
